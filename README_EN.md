@@ -1,0 +1,138 @@
+<div align="center">
+
+# AndroidBox
+
+**Open and experience Android apps right on your PC — no third-party emulator required**
+
+中文版 [README.md](README.md) · License [MIT](LICENSE) · v1.0.0
+
+<img src="assets/icon.svg" width="96" alt="AndroidBox logo">
+
+</div>
+
+---
+
+## What is this?
+
+AndroidBox is a **self-built desktop APK previewer**. Double-click an `.apk` file and it draws an
+Android phone inside the window, then runs the web app bundled inside that APK — like putting
+your phone on your desktop.
+
+**No LDPlayer / MuMu / BlueStacks / Nox required.** No system image download, no virtualization
+overhead. The whole thing is a single Electron runtime.
+
+<p align="center">
+  <img src="shots/simulator-window.png" alt="AndroidBox UI">
+</p>
+
+## How it works
+
+An APK is just a **zip archive**. Most apps built with web technologies (Capacitor / Cordova /
+Hybrid) keep their entire UI inside `assets/public` or `assets/www` — a plain static website.
+
+```
+APK file
+  └─ unzip ─→ assets/public/ (HTML / CSS / JS / JSON / images)
+       └─ served by a local HTTP server (random port on 127.0.0.1)
+            └─ rendered by Chromium (same engine as Android WebView)
+                 └─ wrapped in an Android phone shell (status bar / notch / nav bar / side keys)
+```
+
+Because it renders with **the very same Chromium engine that Android WebView uses**, the layout,
+animations, fonts and interactions match a real device — no preview distortion.
+
+## Features
+
+| Capability | Details |
+|---|---|
+| **APK manifest parsing** | Hand-written binary `AndroidManifest.xml` (AXML) parser — package name, version, permissions, icon, size, entry count |
+| **Device shell** | Status bar with clock / signal / battery, notch, bottom nav bar, side volume & power keys |
+| **6 device presets** | Pixel 7 · Galaxy S24 · Xiaomi 14 · OnePlus 12 · Foldable · 10.1" tablet, each with real resolution and density |
+| **Landscape / portrait** | One-click rotation, the shell turns with it |
+| **Fit-to-window scaling** | Scales the whole device proportionally so nothing gets cut off |
+| **Drag & drop** | Drop an `.apk` straight onto the window |
+| **Data management** | Clear the app's localStorage in one click, or reload it |
+| **Dark theme** | Carefully tuned dark palette with real depth |
+
+## Quick start
+
+### Option 1 — portable folder (recommended, nothing to install)
+
+Copy the whole folder and double-click `启动模拟器.bat` (or `run.bat` on other platforms).
+The Electron runtime ships inside.
+
+### Option 2 — from source
+
+```bash
+git clone <repo-url> android-box
+cd android-box
+npm install
+npm start
+```
+
+> On Windows, if the Electron binary fails to download during `npm install`, use a mirror:
+> ```bash
+> set ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/
+> npm install
+> ```
+> or run `install-electron-runtime.bat` to fetch the runtime manually.
+
+### Opening an APK
+
+1. Click **"打开 APK 文件"** (Open APK) on the left and pick an `.apk`;
+2. or drag an `.apk` into the window;
+3. or pass a path on the command line: `npm start -- "D:/path/to/app.apk"`.
+
+## Limitations (please read)
+
+AndroidBox **does not execute native `.so` code** inside the APK, therefore:
+
+- ✅ Great for Capacitor / Cordova / WebView hybrid apps — UI is fully interactive
+- ❌ Not for pure-native apps or native-rendered games — they will show a blank screen
+- ❌ Not a complete Android system: no Dalvik/ART, no system services, no sensors, no notifications
+
+Running **arbitrary** native APKs requires a real Android emulator (system image + KVM
+virtualization) — a very different, much heavier investment.
+
+## Development
+
+```
+android-box/
+├─ src/
+│  ├─ main.js        main process: window, local HTTP server, APK loading, IPC
+│  ├─ apk.js         APK parsing: zip reader + binary AXML parser + icon extraction
+│  ├─ preload.js     renderer bridge (contextIsolation enabled)
+│  ├─ index.html     UI skeleton
+│  ├─ style.css      theme & device shell styles
+│  └─ renderer.js    device cards, APK info rendering, iframe mounting, drag & drop
+├─ test/
+│  ├─ apk.test.js    parser unit tests
+│  ├─ e2e.js         end-to-end tests (CDP against the real window)
+│  └─ shot.js        screenshot helper
+├─ assets/icon.svg   brand icon
+└─ 启动模拟器.bat
+```
+
+### Tests
+
+```bash
+npm test           # APK parser unit tests
+npm run test:e2e   # end-to-end (start the app with --remote-debugging-port=9333 first)
+```
+
+## FAQ
+
+**Q: The APK opens to a blank screen.**
+A: It is probably a pure-native app (no `assets/public` or `assets/www`). The panel will show
+"Web 资源：无（原生 APK）", which means it can't be rendered.
+
+**Q: Can I run WeChat / Taobao?**
+A: No. Those are fully native apps with large native libraries and need a real Android environment.
+
+**Q: Windows says "application control policy blocked this file".**
+A: Some corporate security policies block unsigned executables. The source version runs the
+official Electron runtime and is generally unaffected.
+
+## License
+
+[MIT](LICENSE) © 2026 AndroidBox Contributors

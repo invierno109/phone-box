@@ -1,0 +1,229 @@
+/* ══════════════════════════════════════════════════════
+   安卓盒子 AndroidBox · 界面样式
+   ══════════════════════════════════════════════════════ */
+:root {
+  --bg: #0b0f16;
+  --bg-2: #0e141d;
+  --panel: #121924;
+  --panel-2: #182130;
+  --panel-3: #1e2836;
+  --border: #263244;
+  --border-soft: #1d2634;
+  --fg: #e8eef6;
+  --fg-2: #b9c6d8;
+  --muted: #7d8da3;
+  --brand: #5ee7a8;
+  --brand-2: #2f81f7;
+  --ok: #3fb950;
+  --danger: #f85149;
+  --warn: #d29922;
+  --radius: 14px;
+  --radius-sm: 10px;
+  --shadow: 0 18px 44px rgba(0,0,0,.45);
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body {
+  background: var(--bg);
+  color: var(--fg);
+  font: 14px/1.55 "Segoe UI", "Microsoft YaHei", -apple-system, system-ui, sans-serif;
+  overflow: hidden;
+  -webkit-font-smoothing: antialiased;
+}
+.app { display: flex; height: 100vh; }
+.muted { color: var(--muted); }
+.small { font-size: 12px; }
+.grow { flex: 1; }
+code {
+  font-family: Consolas, "Cascadia Mono", monospace; font-size: 12px;
+  background: var(--panel-3); padding: 1px 5px; border-radius: 5px; color: var(--brand);
+}
+
+/* ══════════ 左侧控制台 ══════════ */
+.panel {
+  width: 342px; flex: none;
+  background: linear-gradient(180deg, var(--panel) 0%, var(--bg-2) 100%);
+  border-right: 1px solid var(--border-soft);
+  padding: 20px 18px 16px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+.panel::-webkit-scrollbar { width: 8px; }
+.panel::-webkit-scrollbar-thumb { background: var(--border); border-radius: 4px; }
+
+.brand { display: flex; gap: 12px; align-items: center; }
+.brand-logo {
+  width: 46px; height: 46px; flex: none; border-radius: 13px;
+  background: linear-gradient(135deg, rgba(94,231,168,.16), rgba(47,129,247,.16));
+  border: 1px solid var(--border); display: grid; place-items: center;
+}
+.brand-text h1 { font-size: 18px; margin: 0; letter-spacing: .5px; font-weight: 700; }
+.brand-sub { margin: 1px 0 0; font-size: 11.5px; color: var(--muted); letter-spacing: .4px; }
+.brand-sub .ver {
+  color: var(--brand); background: rgba(94,231,168,.12);
+  border: 1px solid rgba(94,231,168,.28); border-radius: 999px; padding: 0 6px; margin-left: 4px;
+}
+.tagline {
+  margin: 14px 0 18px; font-size: 12.5px; color: var(--fg-2); line-height: 1.6;
+  padding: 10px 12px; border-radius: var(--radius-sm);
+  background: var(--panel-2); border: 1px solid var(--border-soft);
+  border-left: 3px solid var(--brand);
+}
+
+.blk { margin-bottom: 18px; padding-bottom: 16px; border-bottom: 1px solid var(--border-soft); }
+.blk:last-of-type { border-bottom: none; }
+.blk h2 {
+  font-size: 11px; text-transform: uppercase; letter-spacing: .1em;
+  color: var(--muted); margin: 0 0 10px; font-weight: 700;
+}
+.hint { font-size: 12px; color: var(--muted); margin: 9px 0 0; text-align: center; }
+
+button { font-family: inherit; cursor: pointer; border-radius: var(--radius-sm); transition: .16s ease; }
+button.primary {
+  width: 100%; padding: 12px; border: 1px solid rgba(94,231,168,.4);
+  font-size: 14px; font-weight: 600; color: #06231a;
+  background: linear-gradient(135deg, var(--brand) 0%, #43cfd0 100%);
+  box-shadow: 0 6px 18px rgba(94,231,168,.18);
+  display: flex; align-items: center; justify-content: center; gap: 8px;
+}
+button.primary:hover { filter: brightness(1.08); transform: translateY(-1px); }
+button.primary .ic { font-size: 15px; }
+button.ghost {
+  flex: 1; padding: 9px 12px; font-size: 13px;
+  background: var(--panel-2); color: var(--fg-2); border: 1px solid var(--border);
+}
+button.ghost:hover { border-color: var(--brand-2); color: var(--fg); background: var(--panel-3); }
+
+.apk-card {
+  display: flex; gap: 12px; align-items: center; margin-bottom: 12px;
+  padding: 10px; border-radius: var(--radius-sm);
+  background: var(--panel-2); border: 1px solid var(--border-soft);
+}
+.apk-icon {
+  width: 44px; height: 44px; border-radius: 10px; background: var(--panel-3);
+  border: 1px solid var(--border); object-fit: contain;
+}
+.apk-icon.no-icon { object-fit: cover; opacity: .85; }
+.apk-meta { min-width: 0; }
+.apk-meta b { display: block; font-size: 13.5px; word-break: break-all; line-height: 1.35; }
+.kv { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.kv td { padding: 5px 0; border-bottom: 1px solid var(--border-soft); vertical-align: top; }
+.kv tr:last-child td { border-bottom: none; }
+.kv td:first-child { color: var(--muted); width: 80px; }
+.kv td:last-child { word-break: break-all; font-family: Consolas, monospace; font-size: 12px; }
+.perm-box { margin-top: 10px; font-size: 12px; color: var(--muted); }
+.perm-box summary { cursor: pointer; color: var(--fg-2); }
+.perm-box summary:hover { color: var(--brand); }
+.perm-box ul { margin: 8px 0 0; padding-left: 18px; }
+.perm-box li { word-break: break-all; margin-bottom: 4px; }
+
+/* ── 设备卡片 ── */
+.dev-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.dev-card {
+  position: relative; text-align: left; padding: 9px 10px;
+  background: var(--panel-2); border: 1px solid var(--border); color: var(--fg-2);
+}
+.dev-card:hover { border-color: var(--brand-2); background: var(--panel-3); }
+.dev-card.active {
+  border-color: var(--brand); background: rgba(94,231,168,.08); color: var(--fg);
+}
+.dev-card.active::after {
+  content: "✓"; position: absolute; top: 6px; right: 8px;
+  color: var(--brand); font-size: 11px; font-weight: 700;
+}
+.dev-card .dc-name { display: block; font-size: 12.5px; font-weight: 600; }
+.dev-card .dc-res { display: block; font-size: 10.5px; color: var(--muted); margin-top: 2px; }
+.dev-card .dc-bar { display: block; height: 3px; border-radius: 2px; margin-top: 7px; background: var(--panel-3); overflow: hidden; }
+.dev-card .dc-bar i { display: block; height: 100%; background: linear-gradient(90deg, var(--brand-2), var(--brand)); }
+
+.row { display: flex; gap: 10px; margin-top: 11px; align-items: center; }
+.switch { display: flex; align-items: center; gap: 6px; font-size: 12.5px; cursor: pointer; color: var(--fg-2); }
+.switch input { accent-color: var(--brand); width: 15px; height: 15px; }
+
+.act-grid { display: flex; gap: 8px; }
+.stat-line { display: flex; justify-content: space-between; font-size: 12.5px; padding: 3px 0; }
+.stat-line span { color: var(--muted); }
+.stat-line b { font-weight: 500; font-family: Consolas, monospace; font-size: 12px; }
+.panel-foot { border-top: 1px solid var(--border-soft); padding-top: 12px; }
+.panel-foot p { margin: 3px 0; line-height: 1.55; }
+
+/* ══════════ 右侧舞台 ══════════ */
+.stage { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+.stage-bar {
+  display: flex; align-items: center; gap: 8px; padding: 10px 16px;
+  border-bottom: 1px solid var(--border-soft);
+  background: linear-gradient(180deg, var(--panel) 0%, var(--bg-2) 100%);
+}
+.brand-mini { display: flex; align-items: center; margin-right: 4px; opacity: .9; }
+.chip {
+  padding: 3px 11px; border-radius: 999px; font-size: 11.5px;
+  background: var(--panel-2); border: 1px solid var(--border); color: var(--muted);
+  font-family: Consolas, monospace;
+}
+.device-wrap {
+  flex: 1; display: grid; place-items: center; padding: 24px; overflow: auto;
+  background:
+    radial-gradient(900px 460px at 50% -12%, rgba(47,129,247,.13), transparent 68%),
+    radial-gradient(700px 380px at 85% 110%, rgba(94,231,168,.07), transparent 70%),
+    var(--bg);
+}
+.device-scaler { transform-origin: center center; transition: transform .2s ease; }
+
+/* ── 手机机身 ── */
+.device {
+  position: relative; background: #05070a; padding: 13px;
+  border-radius: 44px; border: 1px solid #232b38;
+  box-shadow: var(--shadow), inset 0 0 0 2px #121821;
+}
+.device.rotate { transform: rotate(90deg); }
+.side-keys { position: absolute; left: -3px; top: 120px; display: flex; flex-direction: column; gap: 22px; }
+.key { width: 3px; height: 54px; background: #232b38; border-radius: 3px; }
+.key-power { position: absolute; left: auto; right: -3px; top: 170px; height: 76px; }
+.screen {
+  position: relative; width: 380px; height: 780px; border-radius: 33px; overflow: hidden;
+  background: #000; display: flex; flex-direction: column;
+}
+.device.rotate .screen { width: 780px; height: 380px; }
+
+.statusbar {
+  height: 30px; flex: none; display: flex; align-items: center; padding: 0 16px;
+  background: #0d1117; color: #dfe7f2; font-size: 12px; position: relative; z-index: 3;
+  font-family: Consolas, monospace;
+}
+.notch {
+  position: absolute; left: 50%; transform: translateX(-50%); top: 0;
+  width: 106px; height: 19px; background: #000; border-radius: 0 0 14px 14px;
+}
+.sb-right { margin-left: auto; display: flex; gap: 7px; align-items: center; font-size: 11px; }
+
+.viewport { position: relative; flex: 1; background: #fff; overflow: hidden; }
+.viewport iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: none; background: #fff; }
+.placeholder {
+  position: absolute; inset: 0; display: grid; place-content: center; justify-items: center;
+  text-align: center; background: #0d1117; color: var(--fg); gap: 2px; padding: 20px;
+}
+.placeholder h2 { font-size: 17px; margin: 10px 0 0; }
+.placeholder p { margin: 2px 0; color: var(--fg-2); font-size: 13px; }
+.ph-box {
+  width: 92px; height: 92px; border-radius: 24px; display: grid; place-items: center;
+  background: var(--panel-2); border: 1px solid var(--border-soft);
+}
+
+.navbar {
+  height: 42px; flex: none; background: #0d1117; display: flex; align-items: center;
+  justify-content: space-around; border-top: 1px solid #1c2430;
+}
+.nav-btn { width: 44px; height: 30px; background: none; border: none; color: #9fb0c6; font-size: 15px; }
+.nav-btn:hover { color: #fff; }
+.nav-home { width: 54px; height: 26px; background: none; border: none; display: grid; place-items: center; }
+.nav-home span { width: 30px; height: 4px; border-radius: 3px; background: #9fb0c6; display: block; }
+.nav-home:hover span { background: #fff; }
+
+/* ══════════ toast ══════════ */
+.toast {
+  position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%);
+  background: var(--panel-3); color: var(--fg); padding: 10px 18px; border-radius: var(--radius-sm);
+  border: 1px solid var(--border); font-size: 13px; z-index: 99; box-shadow: var(--shadow);
+}
+.hidden { display: none !important; }

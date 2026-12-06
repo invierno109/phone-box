@@ -1,0 +1,30 @@
+# 依赖与构建产物
+node_modules/
+dist/
+out/
+
+# Electron 运行时（体积大，按需自取）
+node_modules/electron/dist/
+node_modules/electron/path.txt
+
+# 临时测试目录
+_chrome-*/
+tmp/
+*.log
+
+# 打包产物
+*.exe
+*.asar
+*.blockmap
+latest.yml
+
+# 编辑器 / 系统
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.swp
+
+# 用户本地数据
+*.local
+.env

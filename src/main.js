@@ -1,0 +1,151 @@
+"use strict";
+// 安卓模拟器（自研）· 主进程
+// 原理：APK 本质是 zip，里面 assets/public 就是 WebView 应用的全部内容。
+// 本程序起一个本地 HTTP 服务托管这些资源，再用 Chromium（同手机 WebView 同源内核）渲染，
+// 外层套一个安卓手机外壳（状态栏/导航条/机身）。因此无需任何第三方安卓模拟器。
+const { app, BrowserWindow, ipcMain, dialog, shell } = require("electron");
+const path = require("path");
+const fs = require("fs");
+const http = require("http");
+const { openApk, inspectApk } = require("./apk");
+
+const MIME = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+  ".webp": "image/webp", ".gif": "image/gif", ".svg": "image/svg+xml",
+  ".woff": "font/woff", ".woff2": "font/woff2", ".ttf": "font/ttf",
+  ".mp4": "video/mp4", ".webm": "video/webm", ".mp3": "audio/mpeg",
+};
+
+let server = null;
+let serverPort = 0;
+let currentZip = null;
+let currentInfo = null;
+
+function startServer() {
+  return new Promise((resolve) => {
+    server = http.createServer(async (req, res) => {
+      try {
+        if (!currentZip) { res.writeHead(503); res.end("no apk loaded"); return; }
+        let urlPath = decodeURIComponent(req.url.split("?")[0]);
+        if (urlPath === "/") urlPath = "/index.html";
+        // 防目录穿越
+        const entry = "assets/public" + urlPath;
+        const names = currentZip.names;
+        const target = names.includes(entry) ? entry
+          : (names.includes("assets/public" + urlPath + "/index.html") ? "assets/public" + urlPath + "/index.html" : null);
+        if (!target) {
+          const fallback = names.find(n => n === "assets/public/index.html");
+          if (!fallback) { res.writeHead(404); res.end("not found"); return; }
+          const buf = await currentZip.read(fallback);
+          res.writeHead(200, { "Content-Type": MIME[".html"] });
+          res.end(buf);
+          return;
+        }
+        const buf = await currentZip.read(target);
+        const ext = path.extname(target).toLowerCase();
+        res.writeHead(200, { "Content-Type": MIME[ext] || "application/octet-stream", "Cache-Control": "no-store" });
+        res.end(buf);
+      } catch (e) {
+        res.writeHead(500); res.end(String(e && e.message || e));
+      }
+    });
+    server.listen(0, "127.0.0.1", () => {
+      serverPort = server.address().port;
+      resolve(serverPort);
+    });
+  });
+}
+
+async function loadApk(apkPath) {
+  if (currentZip) { try { currentZip.close(); } catch {} currentZip = null; }
+  const zip = await openApk(apkPath);
+  currentZip = zip;
+  const info = await inspectApk(apkPath);
+  currentInfo = info;
+  // 图标单独取出（data URL 传给渲染层显示）
+  if (info.iconEntry) {
+    try {
+      const buf = await zip.read(info.iconEntry);
+      const ext = path.extname(info.iconEntry).toLowerCase();
+      info.iconDataUrl = `data:${MIME[ext] || "image/png"};base64,${buf.toString("base64")}`;
+    } catch { info.iconDataUrl = null; }
+  }
+  return info;
+}
+
+const APP_NAME = "安卓盒子";
+const APP_ID = "AndroidBox";
+const APP_VERSION = "1.0.0";
+
+function createWindow() {
+  const win = new BrowserWindow({
+    width: 1360, height: 940, minWidth: 1000, minHeight: 720,
+    backgroundColor: "#0b0f16",
+    title: `${APP_NAME} ${APP_ID} · v${APP_VERSION}`,
+    icon: path.join(__dirname, "..", "assets", "icon.png"),
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: path.join(__dirname, "preload.js"),
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+  win.loadFile(path.join(__dirname, "index.html"));
+  return win;
+}
+
+app.whenReady().then(async () => {
+  try {
+    await startServer();
+    const win = createWindow();
+    // 支持命令行直接带 APK：electron . path/to/app.apk
+    // 注意：打包版与开发版的 argv 结构不同，遍历整个 argv 更稳
+    const arg = process.argv.find(a => /\.apk$/i.test(a) && fs.existsSync(a));
+    if (arg && fs.existsSync(arg)) {
+      try {
+        const info = await loadApk(arg);
+        // 等渲染层就绪后再投递（渲染层会主动 getCurrent 兜底）
+        win.webContents.once("did-finish-load", () => {
+          win.webContents.send("apk-loaded", { info, port: serverPort });
+        });
+      } catch (e) { console.error("APK 加载失败:", e.message); }
+    }
+    app.on("activate", () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
+  } catch (e) {
+    console.error("启动失败:", e && e.stack || e);
+    const { dialog } = require("electron");
+    try { dialog.showErrorBox("启动失败", String(e && e.message || e)); } catch {}
+  }
+}).catch(e => { console.error("whenReady 失败:", e && e.stack || e); });
+
+app.on("window-all-closed", () => { if (process.platform !== "darwin") app.quit(); });
+
+ipcMain.handle("pick-apk", async (evt) => {
+  const win = BrowserWindow.fromWebContents(evt.sender);
+  const res = await dialog.showOpenDialog(win, {
+    title: "选择要运行的 APK",
+    filters: [{ name: "APK 安装包", extensions: ["apk"] }],
+    properties: ["openFile"],
+  });
+  if (res.canceled || !res.filePaths.length) return { ok: false };
+  const info = await loadApk(res.filePaths[0]);
+  return { ok: true, info, port: serverPort };
+});
+
+ipcMain.handle("load-apk-path", async (evt, p) => {
+  const info = await loadApk(p);
+  return { ok: true, info, port: serverPort };
+});
+
+ipcMain.handle("get-current", async () => {
+  if (!currentInfo) return { ok: false };
+  return { ok: true, info: currentInfo, port: serverPort };
+});
+
+ipcMain.handle("open-external", async (evt, url) => {
+  if (typeof url === "string" && /^https?:\/\//i.test(url)) shell.openExternal(url);
+});

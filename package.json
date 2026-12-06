@@ -1,0 +1,47 @@
+{
+  "name": "cscs-simulator",
+  "version": "1.0.0",
+  "description": "自研安卓模拟器 · 直接在电脑上运行 APK 内的 WebView 应用",
+  "main": "src/main.js",
+  "author": "rmf",
+  "license": "MIT",
+  "scripts": {
+    "start": "electron .",
+    "test": "node test/apk.test.js",
+    "test:e2e": "node test/e2e.js",
+    "shot": "node test/shot.js",
+    "pack": "electron-builder --win portable --dir",
+    "dist": "electron-builder --win portable"
+  },
+  "dependencies": {
+    "yauzl": "^3.4.0"
+  },
+  "devDependencies": {
+    "electron": "^45.6.1",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "com.rmf.simulator",
+    "productName": "安卓模拟器",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "src/**/*",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "portable": {
+      "artifactName": "安卓模拟器-portable-${version}.exe"
+    }
+  }
+}

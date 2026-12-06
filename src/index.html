@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self' 'unsafe-inline' data: http://127.0.0.1:*">
+<title>安卓盒子 AndroidBox · 在电脑上预览安卓应用</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="app">
+  <!-- ══════════ 左侧控制台 ══════════ -->
+  <aside class="panel">
+    <header class="brand">
+      <div class="brand-logo" aria-hidden="true">
+        <svg viewBox="0 0 48 48" width="30" height="30">
+          <defs>
+            <linearGradient id="bg1" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stop-color="#5ee7a8"/><stop offset="100%" stop-color="#2f81f7"/>
+            </linearGradient>
+          </defs>
+          <rect x="9" y="4" width="30" height="40" rx="7" fill="none" stroke="url(#bg1)" stroke-width="2.6"/>
+          <rect x="14" y="11" width="20" height="24" rx="3" fill="url(#bg1)" opacity=".22"/>
+          <circle cx="24" cy="39" r="2.1" fill="url(#bg1)"/>
+          <path d="M17 26.5l5 5 9-11" fill="none" stroke="url(#bg1)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+      </div>
+      <div class="brand-text">
+        <h1>安卓盒子</h1>
+        <p class="brand-sub">AndroidBox <span class="ver">v1.0.0</span></p>
+      </div>
+    </header>
+    <p class="tagline">在电脑上直接打开并体验安卓应用 —— 无需第三方模拟器</p>
+
+    <!-- 打开 APK -->
+    <section class="blk">
+      <button id="btnPick" class="primary">
+        <span class="ic">📂</span><span>打开 APK 文件</span>
+      </button>
+      <p class="hint">也可直接把 <code>.apk</code> 拖拽到本窗口</p>
+    </section>
+
+    <!-- APK 信息 -->
+    <section class="blk" id="apkInfo" hidden>
+      <h2>APK 信息</h2>
+      <div class="apk-card">
+        <img id="apkIcon" class="apk-icon" alt="">
+        <div class="apk-meta">
+          <b id="apkName">—</b>
+          <span id="apkPkg" class="muted small">—</span>
+        </div>
+      </div>
+      <table class="kv">
+        <tr><td>应用名</td><td id="iLabel">—</td></tr>
+        <tr><td>包名</td><td id="iPkg">—</td></tr>
+        <tr><td>版本</td><td id="iVer">—</td></tr>
+        <tr><td>体积</td><td id="iSize">—</td></tr>
+        <tr><td>zip 条目</td><td id="iEntries">—</td></tr>
+        <tr><td>权限数</td><td id="iPerms">—</td></tr>
+        <tr><td>Web 资源</td><td id="iWeb">—</td></tr>
+      </table>
+      <details class="perm-box"><summary>权限清单</summary><ul id="permList"></ul></details>
+    </section>
+
+    <!-- 设备 -->
+    <section class="blk">
+      <h2>设备</h2>
+      <div class="dev-grid" id="devGrid"></div>
+      <div class="row">
+        <label class="switch"><input type="checkbox" id="chkRotate"><span>横屏</span></label>
+        <label class="switch"><input type="checkbox" id="chkZoom" checked><span>缩放适配</span></label>
+      </div>
+    </section>
+
+    <!-- 快捷操作 -->
+    <section class="blk">
+      <h2>快捷操作</h2>
+      <div class="act-grid">
+        <button id="btnReload" class="ghost">⟳ 重载应用</button>
+        <button id="btnClear" class="ghost">🧹 清空数据</button>
+      </div>
+    </section>
+
+    <!-- 运行状态 -->
+    <section class="blk">
+      <h2>运行状态</h2>
+      <div class="stat-line"><span>渲染内核</span><b>Chromium</b></div>
+      <div class="stat-line"><span>本地服务</span><b id="stPort">—</b></div>
+      <div class="stat-line"><span>状态</span><b id="stState">未加载 APK</b></div>
+    </section>
+
+    <footer class="panel-foot">
+      <p class="muted small">AndroidBox · 自研轻量 APK 预览器</p>
+      <p class="muted small">运行 APK 内嵌的 WebView 网页应用，不执行原生 .so 代码。</p>
+    </footer>
+  </aside>
+
+  <!-- ══════════ 右侧舞台 ══════════ -->
+  <main class="stage">
+    <div class="stage-bar">
+      <span class="brand-mini">
+        <svg viewBox="0 0 48 48" width="15" height="15">
+          <rect x="9" y="4" width="30" height="40" rx="7" fill="none" stroke="#5ee7a8" stroke-width="3"/>
+          <path d="M17 26.5l5 5 9-11" fill="none" stroke="#2f81f7" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+      </span>
+      <span class="chip" id="chipDev">—</span>
+      <span class="chip" id="chipRes">—</span>
+      <span class="chip" id="chipDpi">—</span>
+      <span class="grow"></span>
+      <span class="muted small" id="stageTip">选择一个 APK 开始</span>
+    </div>
+
+    <div class="device-wrap" id="deviceWrap">
+      <div class="device-scaler" id="deviceScaler">
+        <div class="device" id="device">
+          <div class="side-keys">
+            <span class="key key-vol"></span>
+            <span class="key key-vol"></span>
+            <span class="key key-power"></span>
+          </div>
+          <div class="screen">
+            <div class="statusbar">
+              <span id="sbClock">12:00</span>
+              <span class="notch"></span>
+              <span class="sb-right">
+                <span class="sb-sig">▂▄▆</span>
+                <span class="sb-wifi">◤</span>
+                <span class="sb-batt">▮</span>
+              </span>
+            </div>
+            <div class="viewport" id="viewport">
+              <iframe id="appFrame" title="APK 应用"></iframe>
+              <div class="placeholder" id="placeholder">
+                <div class="ph-box">
+                  <svg viewBox="0 0 48 48" width="52" height="52">
+                    <rect x="9" y="4" width="30" height="40" rx="7" fill="none" stroke="#3d4757" stroke-width="2.4"/>
+                    <rect x="14" y="11" width="20" height="24" rx="3" fill="#1b212b"/>
+                  </svg>
+                </div>
+                <h2>还没有加载 APK</h2>
+                <p>点击左侧「打开 APK 文件」选择安装包</p>
+                <p class="muted small">或把 .apk 文件直接拖进本窗口</p>
+              </div>
+            </div>
+            <div class="navbar">
+              <button class="nav-btn" id="navBack" title="返回">◀</button>
+              <button class="nav-home" id="navHome" title="主屏"><span></span></button>
+              <button class="nav-btn" id="navRecents" title="最近任务">▤</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </main>
+</div>
+<div id="toast" class="toast hidden"></div>
+<script src="renderer.js"></script>
+</body>
+</html>
