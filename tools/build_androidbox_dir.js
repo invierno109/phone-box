@@ -12,7 +12,7 @@ const path = require("path");
 const { execFileSync } = require("child_process");
 
 const ROOT = path.join(__dirname, "..");
-const SRC = path.join(ROOT, "cscs-simulator");
+const SRC = ROOT;   // 脚本位于项目根的 tools/ 下，项目根即源码根
 const OUT = path.resolve(process.argv[2] || path.join(ROOT, "AndroidBox"));
 const ELECTRON_DIST = path.join(SRC, "node_modules", "electron", "dist");
 const EXE_NAME = "安卓盒子.exe";
@@ -95,7 +95,7 @@ const iconPath = path.join(SRC, "assets", "icon.ico");
 const targetExe = path.join(OUT, EXE_NAME);
 fs.copyFileSync(path.join(ELECTRON_DIST, "electron.exe"), targetExe);
 try {
-  const rcedit = path.join(ROOT, "cscs-simulator", "node_modules", "rcedit", "bin", "rcedit-x64.exe");
+  const rcedit = path.join(SRC, "node_modules", "rcedit", "bin", "rcedit-x64.exe");
   if (fs.existsSync(rcedit)) {
     execFileSync(rcedit, [
       targetExe,

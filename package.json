@@ -1,5 +1,5 @@
 {
-  "name": "cscs-simulator",
+  "name": "android-box",
   "version": "1.0.0",
   "description": "自研安卓模拟器 · 直接在电脑上运行 APK 内的 WebView 应用",
   "main": "src/main.js",
@@ -22,7 +22,7 @@
   },
   "build": {
     "appId": "com.rmf.simulator",
-    "productName": "安卓模拟器",
+    "productName": "安卓盒子",
     "directories": {
       "output": "dist"
     },
