@@ -191,13 +191,32 @@ window.addEventListener("DOMContentLoaded", async () => {
   initButtons();
   tickClock();
   setInterval(tickClock, 20000);
-  const cur = await window.sim.getCurrent();
-  if (cur && cur.ok) {
-    loadedPort = cur.port;
-    renderApkInfo(cur.info);
-    $("stPort").textContent = "127.0.0.1:" + cur.port;
-    loadIntoFrame();
-  }
+  window.sim.getCurrent().then((cur) => {
+    if (cur && cur.ok) {
+      loadedPort = cur.port;
+      renderApkInfo(cur.info);
+      $("stPort").textContent = "127.0.0.1:" + cur.port;
+      loadIntoFrame();
+      return;
+    }
+    // 主进程可能仍在解析 APK（较慢时 getCurrent 会先拿到空），
+    // 这里轮询几次，避免因时序错位导致 APK 永远加载不上。
+    let tries = 0;
+    const retry = () => {
+      if (++tries > 20) return;
+      setTimeout(() => {
+        window.sim.getCurrent().then((c2) => {
+          if (c2 && c2.ok) {
+            loadedPort = c2.port;
+            renderApkInfo(c2.info);
+            $("stPort").textContent = "127.0.0.1:" + c2.port;
+            loadIntoFrame();
+          } else retry();
+        });
+      }, 250);
+    };
+    retry();
+  });
   window.sim.onApkLoaded((payload) => {
     if (!payload) return;
     loadedPort = payload.port;

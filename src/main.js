@@ -102,16 +102,24 @@ app.whenReady().then(async () => {
   try {
     await startServer();
     const win = createWindow();
-    // 支持命令行直接带 APK：electron . path/to/app.apk
-    // 注意：打包版与开发版的 argv 结构不同，遍历整个 argv 更稳
-    const arg = process.argv.find(a => /\.apk$/i.test(a) && fs.existsSync(a));
+    // 打开 APK 的三种来源（按优先级）：
+    //   1. 环境变量 ANDROIDBOX_APK —— 供脚本/文件关联调用
+    //   2. 命令行参数（开发版：electron . path/to/app.apk；
+    //      产品版：安卓盒子.exe <app目录> path/to/app.apk）
+    //   3. 无参数（用户手动选择）
+    const envApk = process.env.ANDROIDBOX_APK;
+    const arg = (envApk && fs.existsSync(envApk) ? envApk : null)
+      || process.argv.find(a => /\.apk$/i.test(a) && fs.existsSync(a));
     if (arg && fs.existsSync(arg)) {
       try {
         const info = await loadApk(arg);
-        // 等渲染层就绪后再投递（渲染层会主动 getCurrent 兜底）
-        win.webContents.once("did-finish-load", () => {
-          win.webContents.send("apk-loaded", { info, port: serverPort });
-        });
+        // 关键：loadApk 可能耗时较长，页面可能已经加载完成。
+        // 若此时才注册 did-finish-load，事件永不触发 → 渲染层收不到通知，
+        // 且渲染层自己的 getCurrent() 兜底发生在 APK 就绪之前 → APK 永远加载不上。
+        // 因此按当前加载状态决定：还在加载就等事件，已加载完立刻补发。
+        const deliver = () => win.webContents.send("apk-loaded", { info, port: serverPort });
+        if (win.webContents.isLoading()) win.webContents.once("did-finish-load", deliver);
+        else deliver();
       } catch (e) { console.error("APK 加载失败:", e.message); }
     }
     app.on("activate", () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });

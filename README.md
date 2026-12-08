@@ -81,6 +81,17 @@ npm start
 2. 或把 `.apk` 直接拖进窗口；
 3. 或在命令行带上路径启动：`npm start -- "D:/path/to/app.apk"`。
 
+## 在 Windows 的「打开方式」里打开 APK
+
+安卓盒子可以注册为 `.apk` 的打开方式 —— 右键 APK →「打开方式」→ 选中「安卓盒子 AndroidBox」。
+
+```bash
+node tools/build_androidbox_dir.js      # 构建产品目录（含品牌图标）
+node tools/register_apk_assoc.js install # 注册关联（HKCU，免管理员）
+```
+
+详细说明见 [Windows 文件关联文档](docs/windows-file-association.md)。
+
 ## 能力边界（请先读这段）
 
 AndroidBox 采用**双模式**架构：
