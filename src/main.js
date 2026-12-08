@@ -3,7 +3,7 @@
 // 原理：APK 本质是 zip，里面 assets/public 就是 WebView 应用的全部内容。
 // 本程序起一个本地 HTTP 服务托管这些资源，再用 Chromium（同手机 WebView 同源内核）渲染，
 // 外层套一个安卓手机外壳（状态栏/导航条/机身）。因此无需任何第三方安卓模拟器。
-const { app, BrowserWindow, ipcMain, dialog, shell } = require("electron");
+const { app, BrowserWindow, ipcMain, dialog, shell, nativeImage } = require("electron");
 const path = require("path");
 const fs = require("fs");
 const http = require("http");
@@ -157,3 +157,86 @@ ipcMain.handle("get-current", async () => {
 ipcMain.handle("open-external", async (evt, url) => {
   if (typeof url === "string" && /^https?:\/\//i.test(url)) shell.openExternal(url);
 });
+
+// ═══════════════════════════════════════════════════════════
+// 原生模式（Native Mode）—— 运行任意原生 APK
+// ═══════════════════════════════════════════════════════════
+const native = require("./native");
+let nativeTimer = null;
+
+function nativeWin(evt) { return BrowserWindow.fromWebContents(evt.sender); }
+
+ipcMain.handle("native-probe", async () => native.probe());
+
+ipcMain.handle("native-start", async (evt) => {
+  const win = nativeWin(evt);
+  const probe = native.probe();
+  if (!probe.components.emulator || !probe.components.systemImage) {
+    return { ok: false, msg: "缺少 Android SDK 组件（emulator / 系统镜像）" };
+  }
+  if (!probe.virtualization.available) {
+    return { ok: false, msg: "CPU 虚拟化不可用：" + probe.virtualization.hint };
+  }
+  if (!probe.avd.exists) {
+    const c = native.createAvd();
+    if (!c.ok) return { ok: false, msg: "创建 AVD 失败：" + c.out };
+  }
+  const s = native.startEmulator();
+  if (!s.ok) return { ok: false, msg: s.msg };
+  // 等待系统启动（首次约 30~60 秒）
+  const b = native.waitBoot(180000);
+  if (!b.ok) return { ok: false, msg: "Android 启动失败：" + b.msg };
+  // 降低分辨率以加快屏幕回传
+  try { native.setScreenSize(540, 1200); } catch {}
+  // 启动屏幕帧循环
+  startNativeFrames(win);
+  return { ok: true, serial: b.serial, probe: native.probe() };
+});
+
+ipcMain.handle("native-install-launch", async (evt, apkPath) => {
+  if (!native.isEmulatorRunning()) return { ok: false, msg: "原生模拟器未运行" };
+  return await native.installAndLaunch(apkPath);
+});
+
+ipcMain.handle("native-stop", async () => {
+  stopNativeFrames();
+  native.stopEmulator();
+  return { ok: true };
+});
+
+ipcMain.handle("native-packages", async () => native.listPackages());
+
+ipcMain.handle("native-frame-on", async (evt) => {
+  startNativeFrames(nativeWin(evt));
+  return { ok: true };
+});
+
+ipcMain.handle("native-frame-off", async () => {
+  stopNativeFrames();
+  return { ok: true };
+});
+
+function startNativeFrames(win) {
+  stopNativeFrames();
+  if (!win || win.isDestroyed()) return;
+  const tick = async () => {
+    try {
+      const buf = native.captureScreen();
+      if (!buf) return;
+      // contextBridge 的回调参数不支持直接传 Uint8Array，
+      // 且 PNG 体积过大（760KB/帧）。这里用 Electron 内置 nativeImage 转成
+      // JPEG 再 base64 传输，体积能降到十分之一左右。
+      const jpg = nativeImage.createFromBuffer(buf).toJPEG(60);
+      if (!jpg || !jpg.length) return;
+      win.webContents.send("native-frame", jpg.toString("base64"));
+    } catch (e) {
+      if (process.env.AB_DEBUG) console.log("[native-frame] 错误:", e && e.message);
+    }
+  };
+  tick();
+  nativeTimer = setInterval(tick, 400);
+}
+
+function stopNativeFrames() {
+  if (nativeTimer) { clearInterval(nativeTimer); nativeTimer = null; }
+}

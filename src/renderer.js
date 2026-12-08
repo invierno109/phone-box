@@ -16,6 +16,7 @@ const $ = (id) => document.getElementById(id);
 let currentDevice = DEVICES[0];
 let loadedPort = 0;
 let loadedInfo = null;
+let currentApkPath = null;   // 当前加载的 APK 磁盘路径（原生模式要用它来 adb install）
 
 function toast(msg) {
   const t = $("toast");
@@ -87,6 +88,7 @@ function fitDevice() {
 
 function renderApkInfo(info) {
   loadedInfo = info;
+  if (info && info.path) currentApkPath = info.path;
   $("apkInfo").hidden = false;
   if (info.iconDataUrl) {
     $("apkIcon").src = info.iconDataUrl;
@@ -225,3 +227,93 @@ window.addEventListener("DOMContentLoaded", async () => {
     loadIntoFrame();
   });
 });
+
+/* ═══════════════════════════════════════════════════════════
+   原生模式：启动官方 Android Emulator，实时回传屏幕帧，
+   通过 adb 安装并启动原生 APK。
+   ═══════════════════════════════════════════════════════════ */
+let runMode = "web";         // "web" | "native"
+let nativeBusy = false;
+
+function setRunMode(mode) {
+  runMode = mode;
+  document.querySelectorAll(".ms-btn").forEach(b => b.classList.toggle("active", b.dataset.mode === mode));
+  const nativeOn = mode === "native";
+  $("nativePanel").classList.toggle("hidden", !nativeOn);
+  $("appFrame").classList.toggle("hidden", nativeOn);
+  $("nativeFrame").classList.toggle("hidden", !nativeOn);
+  if (!nativeOn) {
+    window.sim.nativeFrameOff().catch(() => {});
+    if (loadedInfo) loadIntoFrame();
+  } else {
+    window.sim.nativeFrameOn().catch(() => {});
+  }
+  renderNativePanel();
+}
+
+function setNpRow(dotId, valId, ok, text) {
+  const dot = $(dotId), val = $(valId);
+  if (dot) dot.className = "np-dot " + (ok ? "ok" : "warn");
+  if (val) val.textContent = text;
+}
+
+async function renderNativePanel() {
+  const p = await window.sim.nativeProbe();
+  const c = p.components || {};
+  const vOk = !!(p.virtualization && p.virtualization.available);
+  setNpRow("npDotVirt", "npVirt", vOk,
+    vOk ? ("可用（" + p.virtualization.accel + "）") : (p.virtualization.hint || "不可用"));
+  setNpRow("npDotEmu", "npEmu", !!c.emulator, c.emulator ? "已安装" : "缺失");
+  setNpRow("npDotImg", "npImg", !!c.systemImage, c.systemImage ? "Android 14 (google_apis)" : "缺失");
+  setNpRow("npDotAvd", "npAvd", !!(p.avd && p.avd.exists),
+    (p.avd && p.avd.exists) ? p.avd.name : "未创建（启动时自动创建）");
+  const badge = $("npBadge");
+  if (badge) {
+    badge.textContent = p.ready ? "就绪" : "待配置";
+    badge.className = "np-badge " + (p.ready ? "ok" : "warn");
+  }
+}
+
+async function nativeStart() {
+  if (nativeBusy) return;
+  nativeBusy = true;
+  const btn = $("btnNativeStart");
+  if (btn) { btn.disabled = true; btn.textContent = "启动中…"; }
+  toast("正在启动 Android 模拟器，首次约需 30~60 秒…");
+  const r = await window.sim.nativeStart();
+  nativeBusy = false;
+  if (btn) { btn.disabled = false; btn.textContent = "启动 Android 模拟器"; }
+  if (!r.ok) {
+    toast("启动失败：" + r.msg);
+    renderNativePanel();
+    return;
+  }
+  toast("Android 已启动，正在安装并运行 APK…");
+  if (currentApkPath) {
+    const ir = await window.sim.nativeInstallLaunch(currentApkPath);
+    toast(ir.ok ? ir.msg : "安装/启动失败：" + ir.msg);
+  } else {
+    toast("Android 已启动，请先在上方选择要运行的 APK");
+  }
+  $("placeholder").classList.add("hidden");
+  renderNativePanel();
+}
+
+window.sim.onNativeFrame((b64) => {
+  if (runMode !== "native") return;
+  const img = $("nativeFrame");
+  if (!img || typeof b64 !== "string") return;
+  // 直接用 data URL：file:// 页面下 blob: 会被 CSP 拒绝（img-src 不匹配 null origin），
+  // data: 则始终可用。主进程送来的是 base64 的 JPEG。
+  img.src = "data:image/jpeg;base64," + b64;
+});
+
+document.querySelectorAll(".ms-btn").forEach(b => {
+  b.onclick = () => setRunMode(b.dataset.mode);
+});
+$("btnNativeStart").onclick = () => nativeStart();
+$("btnNativeStop").onclick = async () => {
+  await window.sim.nativeStop();
+  toast("原生模拟器已停止");
+  renderNativePanel();
+};

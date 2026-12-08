@@ -7,6 +7,19 @@ contextBridge.exposeInMainWorld("sim", {
   getCurrent: () => ipcRenderer.invoke("get-current"),
   openExternal: (u) => ipcRenderer.invoke("open-external", u),
   onApkLoaded: (cb) => ipcRenderer.on("apk-loaded", (_e, payload) => cb(payload)),
+  // 原生模式
+  nativeProbe: () => ipcRenderer.invoke("native-probe"),
+  nativeStart: () => ipcRenderer.invoke("native-start"),
+  nativeInstallLaunch: (p) => ipcRenderer.invoke("native-install-launch", p),
+  nativeStop: () => ipcRenderer.invoke("native-stop"),
+  nativePackages: () => ipcRenderer.invoke("native-packages"),
+  nativeFrameOn: () => ipcRenderer.invoke("native-frame-on"),
+  nativeFrameOff: () => ipcRenderer.invoke("native-frame-off"),
+  onNativeFrame: (cb) => {
+    ipcRenderer.on("native-frame", (_e, buf) => {
+      try { cb(buf); } catch (err) { console.error("[native-frame] 回调异常:", err); }
+    });
+  },
   // Electron 32+ 移除了 File.path，需通过 webUtils 取真实路径
   pathForFile: (file) => {
     try { return webUtils.getPathForFile(file); } catch { return file.path || file.name; }

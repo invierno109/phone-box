@@ -1,7 +1,7 @@
 # 原生模式（Native Mode）技术方案
 
-> 状态：**设计完成，尚未实现**。本文档是 AndroidBox 引入「原生 APK 运行能力」的完整方案，
-> 供社区讨论与后续实现参考。实现进度见文末「实施路线」。
+> 状态：**P1~P3 已实现并验证**（2026-12-08）。本文档既是方案，也是实现记录。
+> 实测结论见文末「实施路线」与「实现过程中发现的坑」。
 
 ## 1. 背景与目标
 
@@ -166,11 +166,39 @@ AndroidBox 侧可提供「把模拟器内的通知转发到 Windows 通知中心
 | 阶段 | 内容 | 状态 |
 |---|---|---|
 | P0 | 方案设计、本文档 | ✅ 完成 |
-| P1 | 虚拟化检测 + 原生模式入口 UI + 明确的不可用提示 | ⬜ 未开始 |
-| P2 | 镜像下载与 AVD 生命周期管理 | ⬜ 未开始 |
-| P3 | Emulator 窗口内嵌 + APK 安装启动 | ⬜ 未开始 |
+| P1 | 虚拟化检测 + 原生模式入口 UI + 明确的不可用提示 | ✅ 完成 |
+| P2 | 镜像下载与 AVD 生命周期管理 | ✅ 完成 |
+| P3 | 屏幕回传 + APK 安装启动 | ✅ 完成（**实测：Android 14 桌面与原生 App 均在设备外壳内正常运行**） |
 | P4 | 通知转发、设备预设与原生模式对齐 | ⬜ 未开始 |
 | P5 | 镜像瘦身（去传感器）、性能调优 | ⬜ 未开始 |
+
+### 实测结论（2026-12-08）
+- **虚拟化**：本机 `emulator -accel-check` 报 `WHPX(10.0.26300) is installed and usable`，
+  走 Windows Hypervisor Platform，**不需要改 BIOS**（此前"必须刷 BIOS"的判断是误判，
+  原因是 Hyper-V 接管后 WMI 的 `VirtualizationFirmwareEnabled` 会失真）
+- **系统镜像**：`system-images;android-34;google_apis;x86_64`（约 4.2GB）+ emulator（约 1.1GB）
+- **AVD**：`androidbox`（pixel_6 设备模板）
+- **实际运行**：CSCS 抽题练习 APK 经 `adb install` + `monkey` 启动，
+  在真实 Android 14 系统里运行，画面实时显示在设备外壳中
+- **测试**：`test/native.test.js` 16/16 PASS；端到端 e2e 25/25 PASS（网页模式未受影响）
+
+### 实现过程中发现的坑
+1. **contextBridge 回调参数不支持直接传 `Uint8Array`** —— 帧传不过去。
+   改为 base64 字符串传递。
+2. **`file://` 页面下 `blob:` 会被 CSP 拒绝**（origin 为 null，不匹配 `img-src`）——
+   图片始终 `complete:true` 但 `naturalWidth:0`。改用 `data:` URL 即可（`data:` 在 CSP 白名单内）。
+3. **PNG 帧太大**（1080×2400 约 760KB/帧）—— 用 Electron 内置
+   `nativeImage.createFromBuffer(buf).toJPEG(60)` 转码，降到约 37KB/帧。
+4. **模拟器分辨率要调低**（`wm size 540x1200`），否则 screencap 单次要 350ms+。
+5. **`avdmanager` 会等待输入而挂起** —— 检测 AVD 改为直接看 `~/.android/avd/<name>.avd` 目录。
+6. **`inspectApk` 是异步的**，包名读取要 `await`，否则永远取不到包名。
+
+### 关于窗口内嵌
+原计划的「HWND 重父化」因本机 `Add-Type`/C# 编译被安全策略拦截而无法实现，
+改用 **adb screencap 屏幕回传**方案：
+- 优点：零 Win32 依赖、跨平台、实现简单
+- 代价：约 2~3 fps（受 screencap 耗时限制），非原生窗口级流畅
+- 若未来解除编译限制，可改回 HWND 方案获得完整帧率
 
 ### P1 的最小可用形态
 

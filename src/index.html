@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self' 'unsafe-inline' data: http://127.0.0.1:*">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self' 'unsafe-inline' data: blob: http://127.0.0.1:*; img-src 'self' data: blob: http://127.0.0.1:*; media-src 'self' data: blob: http://127.0.0.1:*; connect-src 'self' data: blob: http://127.0.0.1:*">
 <title>安卓盒子 AndroidBox · 在电脑上预览安卓应用</title>
 <link rel="stylesheet" href="style.css">
 </head>
@@ -59,6 +59,36 @@
         <tr><td>Web 资源</td><td id="iWeb">—</td></tr>
       </table>
       <details class="perm-box"><summary>权限清单</summary><ul id="permList"></ul></details>
+    </section>
+
+    <!-- 设备 -->
+    <section class="blk">
+      <h2>运行模式</h2>
+      <div class="mode-switch" id="modeSwitch">
+        <button class="ms-btn active" data-mode="web">
+          <span class="ms-title">网页模式</span>
+          <span class="ms-desc">运行 APK 内的网页应用，秒开</span>
+        </button>
+        <button class="ms-btn" data-mode="native">
+          <span class="ms-title">原生模式</span>
+          <span class="ms-desc">完整 Android 系统，可跑原生 App</span>
+        </button>
+      </div>
+      <div id="nativePanel" class="native-panel hidden">
+        <div class="np-head">
+          <span class="np-title">原生模式</span>
+          <span id="npBadge" class="np-badge warn">检测中…</span>
+        </div>
+        <div class="np-row"><span id="npDotVirt" class="np-dot warn"></span><span class="np-k">CPU 虚拟化</span><span id="npVirt" class="np-v">—</span></div>
+        <div class="np-row"><span id="npDotEmu" class="np-dot warn"></span><span class="np-k">Emulator</span><span id="npEmu" class="np-v">—</span></div>
+        <div class="np-row"><span id="npDotImg" class="np-dot warn"></span><span class="np-k">系统镜像</span><span id="npImg" class="np-v">—</span></div>
+        <div class="np-row"><span id="npDotAvd" class="np-dot warn"></span><span class="np-k">虚拟设备</span><span id="npAvd" class="np-v">—</span></div>
+        <div class="np-actions">
+          <button id="btnNativeStart" class="primary-btn np-btn">启动 Android 模拟器</button>
+          <button id="btnNativeStop" class="ghost-btn np-btn">停止</button>
+        </div>
+        <p class="np-tip">原生模式启动官方 Android Emulator（Android 14），可运行任意原生 App 与游戏。首次启动约需 30~60 秒。</p>
+      </div>
     </section>
 
     <!-- 设备 -->
@@ -130,6 +160,7 @@
             </div>
             <div class="viewport" id="viewport">
               <iframe id="appFrame" title="APK 应用"></iframe>
+              <img id="nativeFrame" class="native-frame hidden" alt="原生模式画面">
               <div class="placeholder" id="placeholder">
                 <div class="ph-box">
                   <svg viewBox="0 0 48 48" width="52" height="52">

@@ -99,19 +99,22 @@ Parses `assets/public` from the APK, serves it over local HTTP, renders it with 
 > **Pure-native apps open to a blank screen** — an inherent boundary of this mode, not a bug.
 > The panel shows "Web 资源：无（原生 APK）" so the reason is explicit.
 
-### Mode B: Native mode (designed, not yet implemented)
+### Mode B: Native mode (implemented ✅)
 
-The goal is to run **arbitrary native APKs** with a real Dalvik/ART, system services and
-notifications. The full design is public: [**Native Mode Technical Plan**](docs/native-mode-plan.md).
-Highlights:
+Runs **arbitrary native APKs** with a real Dalvik/ART, system services and notifications.
 
 - Reuses the **official Google Android Emulator** (Apache-2.0) instead of reimplementing an Android runtime
-- Users download the system image locally (~2GB); it is never redistributed via the repo
-- **Prerequisite: CPU virtualization (VT-x) must be enabled in BIOS** — when it is off, AndroidBox
-  says so explicitly instead of failing silently
-- **Sensors are explicitly out of scope** (gyroscope / accelerometer / GPS); the image is trimmed accordingly
-- Delivered incrementally across stages P1~P5; P1 lands first — virtualization detection plus an
-  explicit availability message, removing the blank-screen confusion
+- The system image (`android-34;google_apis;x86_64`) is installed locally, never redistributed via the repo
+- Switch modes from the left panel; it shows the live readiness of virtualization, emulator,
+  system image and AVD
+- **Prerequisite: working CPU virtualization** — measured on this machine as
+  `WHPX ... is installed and usable` (Windows Hypervisor Platform, **no BIOS change needed**);
+  when unavailable it says so explicitly instead of failing silently
+- **Sensors are explicitly out of scope** (gyroscope / accelerometer / GPS)
+- Frames are streamed back with `adb screencap` (~2–3 fps)
+
+Implementation notes and the pitfalls hit along the way:
+[**Native Mode Technical Plan**](docs/native-mode-plan.md).
 
 Both modes coexist long-term: **Mode A always stays available**, even when Mode B is not.
 
