@@ -45,15 +45,15 @@ function check(n, c, x) { if (c) { pass++; console.log("PASS " + n); } else { fa
     const pkgs = native.listPackages();
     check("能列出已安装包", Array.isArray(pkgs), String(pkgs.length));
 
-    // 6) APK 安装 + 启动
-    const apk = path.join(__dirname, "..", "..", "CSCS-quiz.apk");
-    if (require("fs").existsSync(apk)) {
+    // 6) APK 安装 + 启动（被测 APK 由命令行参数或 RB_TEST_APK 提供，不绑定具体应用）
+    const apk = process.argv[2] || process.env.RB_TEST_APK || "";
+    if (apk && require("fs").existsSync(apk)) {
       const r = await native.installAndLaunch(apk);
       check("APK 安装成功", r.ok && r.installed === true, JSON.stringify(r));
-      check("识别出包名", r.pkg === "com.cscs.quiz", String(r.pkg));
+      check("识别出包名", typeof r.pkg === "string" && r.pkg.length > 0, String(r.pkg));
       check("已启动应用", /已安装并启动/.test(r.msg || ""), r.msg);
     } else {
-      console.log("  （跳过安装测试：未找到 CSCS-quiz.apk）");
+      console.log("  （跳过安装测试：未指定被测 APK，可用 node test/native.test.js <apk路径>）");
     }
   } else {
     console.log("  （跳过运行时测试：模拟器未启动）");

@@ -6,6 +6,8 @@ const http = require("http");
 const path = require("path");
 
 const PORT = 9333;
+// 被测 APK 的包名由外部传入（RB_TEST_PKG），不绑定具体应用
+const EXPECTED_PKG = process.env.RB_TEST_PKG || "";
 let pass = 0, fail = 0;
 function check(name, cond, extra) {
   if (cond) { pass++; console.log("PASS " + name); }
@@ -64,7 +66,7 @@ class CDP {
   check("有一句话定位标语", (panel.tagline || "").length > 8, panel.tagline);
   check("设备卡片 6 张", panel.devCards === 6, String(panel.devCards));
   check("默认选中首个设备 Pixel 7", panel.activeCard === "Pixel 7", panel.activeCard);
-  check("面板显示包名", panel.pkg === "com.cscs.quiz", JSON.stringify(panel));
+  check("面板显示包名", EXPECTED_PKG ? panel.pkg === EXPECTED_PKG : typeof panel.pkg === "string" && panel.pkg.length > 0, JSON.stringify(panel));
   check("面板显示版本", /1\.0/.test(panel.ver || ""), panel.ver);
   check("面板识别 Web 资源目录", panel.web === "assets/public", panel.web);
   check("面板显示权限数", Number(panel.perms) >= 1, panel.perms);

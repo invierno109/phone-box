@@ -18,12 +18,8 @@ AndroidBox is a **self-built desktop APK previewer**. Double-click an `.apk` fil
 Android phone inside the window, then runs the web app bundled inside that APK — like putting
 your phone on your desktop.
 
-**No LDPlayer / MuMu / BlueStacks / Nox required.** No system image download, no virtualization
-overhead. The whole thing is a single Electron runtime.
-
-<p align="center">
-  <img src="shots/simulator-window.png" alt="AndroidBox UI">
-</p>
+**No third-party emulator required**: no system image download in WebView mode, no
+virtualization overhead. The whole thing is a single Electron runtime.
 
 ## How it works
 

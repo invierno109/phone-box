@@ -50,11 +50,11 @@ class CDP {
     const hits = [];
     document.querySelectorAll('body *').forEach(e => {
       const t = (e.textContent || '').trim();
-      if (t === 'CSCS 抽题练习' && e.children.length === 0) hits.push(e.tagName + '.' + e.className);
+      if (/抽题|quiz/i.test(t) && e.children.length === 0) hits.push(e.tagName + '.' + e.className);
     });
     return hits;
   })()`);
-  console.log("页面内可见的 'CSCS 抽题练习' 元素:", JSON.stringify(stray));
+  console.log("页面内可见的被测应用标题元素:", JSON.stringify(stray));
 
   const info = await cdp.eval(`(() => ({
     pkg: document.getElementById('iPkg')?.textContent,

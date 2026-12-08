@@ -4,7 +4,8 @@ const path = require("path");
 const fs = require("fs");
 const { inspectApk, openApk } = require("../src/apk");
 
-const APK = process.argv[2] || path.join(__dirname, "..", "..", "CSCS抽题练习-安装包.apk");
+const APK = process.argv[2] || process.env.RB_TEST_APK || "";
+const EXPECTED_PKG = process.env.RB_TEST_PKG || "";
 let pass = 0, fail = 0;
 function check(name, cond, extra) {
   if (cond) { pass++; console.log("PASS " + name); }
@@ -12,23 +13,25 @@ function check(name, cond, extra) {
 }
 
 (async () => {
+  if (!APK || !fs.existsSync(APK)) {
+    console.log("跳过：未指定被测 APK（用法：node test/apk.test.js <apk路径>，或设 RB_TEST_APK）");
+    process.exit(0);
+  }
   check("APK 文件存在", fs.existsSync(APK), APK);
   const info = await inspectApk(APK);
-  check("解析出包名 com.cscs.quiz", info.package === "com.cscs.quiz", info.package);
-  check("解析出版本号", !!info.versionCode && info.versionName === "1.0", `code=${info.versionCode} name=${info.versionName}`);
-  check("识别 Web 资源目录 assets/public/", info.webRoot === "assets/public/", info.webRoot);
-  check("入口 index.html 存在", info.entryHtml === "assets/public/index.html", info.entryHtml);
+  check("解析出包名", typeof info.package === "string" && info.package.length > 0 &&
+    (EXPECTED_PKG ? info.package === EXPECTED_PKG : true), info.package);
+  check("解析出版本号", !!info.versionCode && !!info.versionName, `code=${info.versionCode} name=${info.versionName}`);
+  check("识别 Web 资源目录", typeof info.webRoot === "string" && info.webRoot.length > 0, info.webRoot);
+  check("入口 index.html 存在", info.entryHtml === info.webRoot.replace(/\/$/, "") + "/index.html", info.entryHtml);
   check("条目数 > 50", info.entries > 50, String(info.entries));
   check("权限清单可读（数组）", Array.isArray(info.permissions), JSON.stringify(info.permissions));
 
-  // 直接从 zip 读内容校验
+  // zip 可读性抽查（资源名不绑定具体应用）
   const zip = await openApk(APK);
-  check("zip 可读取 bank.json", zip.names.includes("assets/public/data/bank.json"));
-  const buf = await zip.read("assets/public/data/bank.json");
-  const bank = JSON.parse(buf.toString("utf8"));
-  check("题库 1142 题", bank.questions.length === 1142, String(bank.questions.length));
-  check("图片 13 张已打包", zip.names.filter(n => n.startsWith("assets/public/images/")).length === 13,
-    String(zip.names.filter(n => n.startsWith("assets/public/images/")).length));
+  check("zip 条目可枚举", Array.isArray(zip.names) && zip.names.length > 10, String(zip.names.length));
+  const manifest = zip.names.find(n => /AndroidManifest\.xml$/i.test(n));
+  check("含 AndroidManifest", !!manifest, String(manifest));
   zip.close();
 
   console.log(`\n==== ${pass}/${pass + fail} PASS, ${fail} FAIL ====`);

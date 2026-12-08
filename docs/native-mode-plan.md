@@ -21,7 +21,7 @@ AndroidBox 当前版本是 **WebView 预览模式**：解析 APK 中的 `assets/
 
 - ❌ 不做传感器支持（陀螺仪、加速度计、GPS 等）——明确排除
 - ❌ 不做 Google Play 商店与账号体系
-- ❌ 不追求替代雷电 / MuMu / BlueStacks 等商业模拟器的完整度
+- ❌ 不追求替代商业安卓模拟器的完整度
 
 ## 2. 两条模式的设计取舍
 
@@ -178,7 +178,7 @@ AndroidBox 侧可提供「把模拟器内的通知转发到 Windows 通知中心
   原因是 Hyper-V 接管后 WMI 的 `VirtualizationFirmwareEnabled` 会失真）
 - **系统镜像**：`system-images;android-34;google_apis;x86_64`（约 4.2GB）+ emulator（约 1.1GB）
 - **AVD**：`androidbox`（pixel_6 设备模板）
-- **实际运行**：CSCS 抽题练习 APK 经 `adb install` + `monkey` 启动，
+- **实际运行**：示例 APK 经 `adb install` + `monkey` 启动，
   在真实 Android 14 系统里运行，画面实时显示在设备外壳中
 - **测试**：`test/native.test.js` 16/16 PASS；端到端 e2e 25/25 PASS（网页模式未受影响）
 
