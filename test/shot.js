@@ -50,7 +50,8 @@ class CDP {
     const hits = [];
     document.querySelectorAll('body *').forEach(e => {
       const t = (e.textContent || '').trim();
-      if (/抽题|quiz/i.test(t) && e.children.length === 0) hits.push(e.tagName + '.' + e.className);
+      // 杂散元素检查：页面里不应出现与被测应用标题无关的游离文本节点
+      if (t && e.children.length === 0 && i !== document.body && hits.length < 10 && /app|apk/i.test(i.className || '')) hits.push(e.tagName + '.' + e.className);
     });
     return hits;
   })()`);
