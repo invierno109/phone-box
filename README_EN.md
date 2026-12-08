@@ -85,14 +85,35 @@ npm start
 
 ## Limitations (please read)
 
-AndroidBox **does not execute native `.so` code** inside the APK, therefore:
+AndroidBox uses a **dual-mode** architecture.
+
+### Mode A: WebView preview (current default, working)
+
+Parses `assets/public` from the APK, serves it over local HTTP, renders it with Chromium.
 
 - ✅ Great for Capacitor / Cordova / WebView hybrid apps — UI is fully interactive
-- ❌ Not for pure-native apps or native-rendered games — they will show a blank screen
-- ❌ Not a complete Android system: no Dalvik/ART, no system services, no sensors, no notifications
+- ✅ Starts instantly, no system image download
+- ❌ Does not execute native `.so` code inside the APK
+- ❌ Not a complete Android system: no Dalvik/ART, no system services, no notifications
 
-Running **arbitrary** native APKs requires a real Android emulator (system image + KVM
-virtualization) — a very different, much heavier investment.
+> **Pure-native apps open to a blank screen** — an inherent boundary of this mode, not a bug.
+> The panel shows "Web 资源：无（原生 APK）" so the reason is explicit.
+
+### Mode B: Native mode (designed, not yet implemented)
+
+The goal is to run **arbitrary native APKs** with a real Dalvik/ART, system services and
+notifications. The full design is public: [**Native Mode Technical Plan**](docs/native-mode-plan.md).
+Highlights:
+
+- Reuses the **official Google Android Emulator** (Apache-2.0) instead of reimplementing an Android runtime
+- Users download the system image locally (~2GB); it is never redistributed via the repo
+- **Prerequisite: CPU virtualization (VT-x) must be enabled in BIOS** — when it is off, AndroidBox
+  says so explicitly instead of failing silently
+- **Sensors are explicitly out of scope** (gyroscope / accelerometer / GPS); the image is trimmed accordingly
+- Delivered incrementally across stages P1~P5; P1 lands first — virtualization detection plus an
+  explicit availability message, removing the blank-screen confusion
+
+Both modes coexist long-term: **Mode A always stays available**, even when Mode B is not.
 
 ## Development
 
@@ -120,11 +141,31 @@ npm test           # APK parser unit tests
 npm run test:e2e   # end-to-end (start the app with --remote-debugging-port=9333 first)
 ```
 
+## Roadmap
+
+**Native mode** (see [Native Mode Technical Plan](docs/native-mode-plan.md))
+
+- [ ] P1 Virtualization detection + native-mode entry + explicit availability message (kills the blank-screen confusion)
+- [ ] P2 Image download and AVD lifecycle management
+- [ ] P3 In-window Emulator embedding + APK install & launch
+- [ ] P4 Notification forwarding, device presets aligned with native mode
+- [ ] P5 Image slimming (drop sensors) and performance tuning
+
+**Other**
+
+- [ ] Multiple APKs in parallel tabs
+- [ ] App data import / export (localStorage snapshots)
+- [ ] Screen recording and screenshot export
+- [ ] More device presets (custom resolution and density)
+- [ ] LAN screen sharing (phone browser reaches the emulator on your PC)
+
 ## FAQ
 
 **Q: The APK opens to a blank screen.**
 A: It is probably a pure-native app (no `assets/public` or `assets/www`). The panel will show
-"Web 资源：无（原生 APK）", which means it can't be rendered.
+"Web 资源：无（原生 APK）", which means it can't be rendered in the current WebView mode.
+Native mode — which is designed to handle exactly this — is documented in the
+[technical plan](docs/native-mode-plan.md).
 
 **Q: Can I run WeChat / Taobao?**
 A: No. Those are fully native apps with large native libraries and need a real Android environment.

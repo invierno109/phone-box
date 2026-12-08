@@ -26,3 +26,12 @@
 ### 已知限制
 - 不执行 APK 内的原生 `.so` 代码，仅支持网页型（Capacitor / Cordova）应用。
 - 最近任务多任务切换暂未实现。
+
+## [Unreleased] — 规划中
+
+### 规划
+- **原生模式（Native Mode）**：让 AndroidBox 可运行任意原生 APK，具备真实的 Dalvik/ART、
+  系统服务与通知机制。复用官方 Android Emulator，用户本地下载系统镜像，不进仓库分发。
+  前提为 BIOS 开启 CPU 虚拟化（VT-x）；明确**不做传感器**。
+  完整方案见 [docs/native-mode-plan.md](docs/native-mode-plan.md)，实施分 P1~P5 阶段渐进交付。
+- 上述能力**尚未实现**，当前版本仅提供 WebView 预览模式。
