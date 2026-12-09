@@ -83,9 +83,16 @@
         <div class="np-row"><span id="npDotEmu" class="np-dot warn"></span><span class="np-k">Emulator</span><span id="npEmu" class="np-v">—</span></div>
         <div class="np-row"><span id="npDotImg" class="np-dot warn"></span><span class="np-k">系统镜像</span><span id="npImg" class="np-v">—</span></div>
         <div class="np-row"><span id="npDotAvd" class="np-dot warn"></span><span class="np-k">虚拟设备</span><span id="npAvd" class="np-v">—</span></div>
+        <div class="np-row"><span id="npDotSlim" class="np-dot warn"></span><span class="np-k">镜像瘦身</span><span id="npSlim" class="np-v">—</span></div>
+        <div class="np-row"><span class="np-dot ok"></span><span class="np-k">性能</span><span id="npPerf" class="np-v">—</span></div>
         <div class="np-actions">
           <button id="btnNativeStart" class="primary-btn np-btn">启动 Android 模拟器</button>
           <button id="btnNativeStop" class="ghost-btn np-btn">停止</button>
+        </div>
+        <div class="np-actions">
+          <button id="btnNativeSlim" class="ghost-btn np-btn">关闭传感器</button>
+          <button id="btnNativeInstallSdk" class="ghost-btn np-btn">下载镜像</button>
+          <button id="btnNativeRemoveImage" class="ghost-btn np-btn">删除镜像</button>
         </div>
         <p class="np-tip">原生模式启动官方 Android Emulator（Android 14），可运行任意原生 App 与游戏。首次启动约需 30~60 秒。</p>
       </div>
@@ -161,6 +168,7 @@
             <div class="viewport" id="viewport">
               <iframe id="appFrame" title="APK 应用"></iframe>
               <img id="nativeFrame" class="native-frame hidden" alt="原生模式画面">
+              <div id="notifBanner" class="notif-banner hidden"></div>
               <div class="placeholder" id="placeholder">
                 <div class="ph-box">
                   <svg viewBox="0 0 48 48" width="52" height="52">

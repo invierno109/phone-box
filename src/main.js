@@ -3,7 +3,7 @@
 // 原理：APK 本质是 zip，里面 assets/public 就是 WebView 应用的全部内容。
 // 本程序起一个本地 HTTP 服务托管这些资源，再用 Chromium（同手机 WebView 同源内核）渲染，
 // 外层套一个安卓手机外壳（状态栏/导航条/机身）。因此无需任何第三方安卓模拟器。
-const { app, BrowserWindow, ipcMain, dialog, shell, nativeImage } = require("electron");
+const { app, BrowserWindow, ipcMain, dialog, shell, nativeImage, Notification } = require("electron");
 const path = require("path");
 const fs = require("fs");
 const http = require("http");
@@ -163,6 +163,10 @@ ipcMain.handle("open-external", async (evt, url) => {
 // ═══════════════════════════════════════════════════════════
 const native = require("./native");
 let nativeTimer = null;
+let frameStop = null;
+// P5：帧回传性能统计与自适应节奏
+let perf = { frames: 0, lastMs: 0, avgMs: 0, bytes: 0, fps: 0, interval: 400 };
+let lastTickAt = 0;
 
 function nativeWin(evt) { return BrowserWindow.fromWebContents(evt.sender); }
 
@@ -190,6 +194,7 @@ ipcMain.handle("native-start", async (evt) => {
   try { native.setScreenSize(540, 1200); } catch {}
   // 启动屏幕帧循环
   startNativeFrames(win);
+  startNotificationRelay(win);
   return { ok: true, serial: b.serial, probe: native.probe() };
 });
 
@@ -200,11 +205,61 @@ ipcMain.handle("native-install-launch", async (evt, apkPath) => {
 
 ipcMain.handle("native-stop", async () => {
   stopNativeFrames();
+  stopNotificationRelay();
   native.stopEmulator();
   return { ok: true };
 });
 
 ipcMain.handle("native-packages", async () => native.listPackages());
+
+ipcMain.handle("native-apply-profile", async (_evt, w, h, density) => {
+  return native.applyDeviceProfile(Number(w) || 540, Number(h) || 1200, Number(density) || 320);
+});
+
+ipcMain.handle("native-perf", async () => ({
+  frames: perf.frames,
+  fps: perf.fps,
+  avgMs: perf.avgMs,
+  lastBytes: perf.bytes,
+  interval: perf.interval,
+  slim: native.slimStatus(),
+}));
+
+ipcMain.handle("native-slim", async () => native.slimAvd());
+
+// P5：镜像一键安装 / 删除（通过 SDK 命令行，非阻塞返回启动结果）
+ipcMain.handle("native-install-sdk", async () => {
+  const p = native.PATHS;
+  if (!p) return { ok: false, msg: "未找到 Android SDK" };
+  try {
+    const cp = require("child_process");
+    const bat = p.sdkmanager;
+    if (!require("fs").existsSync(bat)) return { ok: false, msg: "缺少 sdkmanager" };
+    cp.spawn(bat, ["emulator", native.SYSTEM_IMAGE_PKG], {
+      detached: true, stdio: "ignore",
+      env: Object.assign({}, process.env, {
+        JAVA_HOME: process.env.JAVA_HOME || "E:\\Java\\jdk-21",
+        ANDROID_HOME: native.SDK, ANDROID_SDK_ROOT: native.SDK,
+      }),
+    }).unref();
+    return { ok: true, msg: "已在后台开始下载，完成后重启应用即可" };
+  } catch (e) {
+    return { ok: false, msg: e.message };
+  }
+});
+
+ipcMain.handle("native-remove-image", async () => {
+  if (!native.PATHS) return { ok: false, msg: "未找到 Android SDK" };
+  if (native.isEmulatorRunning()) return { ok: false, msg: "请先停止模拟器" };
+  try {
+    const dir = native.PATHS.systemImage;
+    if (!require("fs").existsSync(dir)) return { ok: true, msg: "镜像本就不存在" };
+    require("fs").rmSync(dir, { recursive: true, force: true });
+    return { ok: true, msg: "系统镜像已删除" };
+  } catch (e) {
+    return { ok: false, msg: e.message };
+  }
+});
 
 ipcMain.handle("native-frame-on", async (evt) => {
   startNativeFrames(nativeWin(evt));
@@ -219,7 +274,11 @@ ipcMain.handle("native-frame-off", async () => {
 function startNativeFrames(win) {
   stopNativeFrames();
   if (!win || win.isDestroyed()) return;
+  perf = { frames: 0, lastMs: 0, avgMs: 0, bytes: 0, fps: 0, interval: 250 };
+  let alive = true;
+  frameStop = () => { alive = false; };
   const tick = async () => {
+    const t0 = Date.now();
     try {
       const buf = native.captureScreen();
       if (!buf) return;
@@ -229,14 +288,65 @@ function startNativeFrames(win) {
       const jpg = nativeImage.createFromBuffer(buf).toJPEG(60);
       if (!jpg || !jpg.length) return;
       win.webContents.send("native-frame", jpg.toString("base64"));
+      perf.frames++;
+      perf.bytes = jpg.length;
+      perf.lastMs = Date.now() - t0;
+      perf.avgMs = perf.avgMs ? Math.round(perf.avgMs * 0.8 + perf.lastMs * 0.2) : perf.lastMs;
+      perf.fps = perf.avgMs ? Math.round(1000 / (perf.avgMs + Math.max(50, 250 - perf.avgMs))) : 0;
+      // P5：自适应节奏 —— 抓帧耗时接近/超过间隔时放宽间隔，避免任务堆积
+      if (perf.lastMs > perf.interval * 0.85) {
+        perf.interval = Math.min(1200, perf.interval + 100);
+      } else if (perf.lastMs < perf.interval * 0.4 && perf.interval > 300) {
+        perf.interval = Math.max(300, perf.interval - 50);
+      }
     } catch (e) {
       if (process.env.AB_DEBUG) console.log("[native-frame] 错误:", e && e.message);
     }
+    // P5：递归调度而非固定 setInterval —— 抓帧耗时与轮询间隔不再叠加。
+    // 目标周期 250ms；受 screencap 本身限制，实际约 1~2 fps。
+    if (alive && !win.isDestroyed()) {
+      nativeTimer = setTimeout(tick, Math.max(50, 250 - perf.lastMs));
+    }
   };
   tick();
-  nativeTimer = setInterval(tick, 400);
+}
+
+// ── P4：通知转发 ──────────────────────────────────────────
+let notifTimer = null;
+let seenNotifKeys = new Set();
+
+function startNotificationRelay(win) {
+  stopNotificationRelay();
+  seenNotifKeys = new Set();
+  const poll = () => {
+    if (!win || win.isDestroyed()) return;
+    try {
+      const list = native.readNotifications();
+      for (const n of list) {
+        if (seenNotifKeys.has(n.key)) continue;
+        seenNotifKeys.add(n.key);
+        // 转发到 Windows 通知中心（系统不支持时静默跳过）
+        try {
+          if (Notification.isSupported()) {
+            new Notification({ title: n.title, body: n.text, silent: true }).show();
+          }
+        } catch {}
+        // 同时在设备外壳内显示横幅
+        win.webContents.send("native-notification", n);
+      }
+    } catch {}
+  };
+  poll();
+  notifTimer = setInterval(poll, 2500);
+}
+
+function stopNotificationRelay() {
+  if (notifTimer) { clearInterval(notifTimer); notifTimer = null; }
+  seenNotifKeys.clear();
 }
 
 function stopNativeFrames() {
-  if (nativeTimer) { clearInterval(nativeTimer); nativeTimer = null; }
+  frameStop && frameStop();
+  frameStop = null;
+  if (nativeTimer) { clearTimeout(nativeTimer); nativeTimer = null; }
 }

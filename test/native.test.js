@@ -45,6 +45,19 @@ function check(n, c, x) { if (c) { pass++; console.log("PASS " + n); } else { fa
     const pkgs = native.listPackages();
     check("能列出已安装包", Array.isArray(pkgs), String(pkgs.length));
 
+    // P4：通知解析与设备预设
+    const notifs = native.readNotifications();
+    check("能解析通知栏", Array.isArray(notifs), String(notifs.length));
+    check("通知带唯一 key", new Set(notifs.map(n => n.key)).size === notifs.length);
+    if (notifs.length) check("通知字段完整", notifs.every(n => n.key && n.pkg && n.title));
+    const prof = native.applyDeviceProfile(540, 1200, 320);
+    check("设备预设可应用", prof.ok === true, JSON.stringify(prof));
+
+    // P5：镜像瘦身状态
+    const slim = native.slimStatus();
+    check("瘦身状态可读", slim.exists === true && typeof slim.off === "number", JSON.stringify(slim));
+    check("传感器已全部关闭", slim.on === 0, JSON.stringify(slim));
+
     // 6) APK 安装 + 启动（被测 APK 由命令行参数或 RB_TEST_APK 提供，不绑定具体应用）
     const apk = process.argv[2] || process.env.RB_TEST_APK || "";
     if (apk && require("fs").existsSync(apk)) {

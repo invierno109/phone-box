@@ -53,6 +53,16 @@ function initDevices() {
       document.querySelectorAll(".dev-card").forEach(c => c.classList.toggle("active", c.dataset.id === currentDevice.id));
       applyDevice();
       if (loadedInfo) loadIntoFrame();
+      // P4：原生模式跟随设备预设（分辨率按 dpr 放大到设备物理像素）
+      if (runMode === "native") {
+        window.sim.nativeApplyProfile(
+          Math.round(currentDevice.w * Math.min(currentDevice.dpr, 2)),
+          Math.round(currentDevice.h * Math.min(currentDevice.dpr, 2)),
+          Math.round(160 * currentDevice.dpr)
+        ).then(r => {
+          if (r && r.ok) toast("模拟器已切换到 " + currentDevice.name + " 的屏幕规格");
+        }).catch(() => {});
+      }
     };
     grid.appendChild(b);
   });
@@ -267,6 +277,16 @@ async function renderNativePanel() {
   setNpRow("npDotImg", "npImg", !!c.systemImage, c.systemImage ? "Android 14 (google_apis)" : "缺失");
   setNpRow("npDotAvd", "npAvd", !!(p.avd && p.avd.exists),
     (p.avd && p.avd.exists) ? p.avd.name : "未创建（启动时自动创建）");
+  let perf = null;
+  try { perf = await window.sim.nativePerf(); } catch {}
+  setNpRow("npDotSlim", "npSlim", !!(perf && perf.slim && perf.slim.exists && perf.slim.on === 0),
+    perf && perf.slim && perf.slim.exists ? `传感器已关闭 ${perf.slim.off} 项` : "未检测");
+  const perfEl = $("npPerf");
+  if (perfEl) {
+    perfEl.textContent = perf && perf.frames
+      ? `${perf.fps || 0} fps · 抓帧 ${perf.avgMs || 0}ms · 帧包 ${Math.round((perf.lastBytes || 0) / 1024)}KB`
+      : "尚未开始回传";
+  }
   const badge = $("npBadge");
   if (badge) {
     badge.textContent = p.ready ? "就绪" : "待配置";
@@ -308,6 +328,22 @@ window.sim.onNativeFrame((b64) => {
   img.src = "data:image/jpeg;base64," + b64;
 });
 
+// P4：通知横幅（3 秒后自动收起）
+let notifBannerTimer = null;
+window.sim.onNativeNotification((n) => {
+  if (runMode !== "native") return;
+  const b = $("notifBanner");
+  if (!b || !n) return;
+  b.innerHTML = "";
+  const t = document.createElement("div"); t.className = "nb-title"; t.textContent = n.title || n.pkg || "通知";
+  const x = document.createElement("div"); x.className = "nb-text"; x.textContent = n.text || "";
+  b.appendChild(t);
+  if (n.text) b.appendChild(x);
+  b.classList.remove("hidden");
+  clearTimeout(notifBannerTimer);
+  notifBannerTimer = setTimeout(() => b.classList.add("hidden"), 3200);
+});
+
 document.querySelectorAll(".ms-btn").forEach(b => {
   b.onclick = () => setRunMode(b.dataset.mode);
 });
@@ -315,5 +351,24 @@ $("btnNativeStart").onclick = () => nativeStart();
 $("btnNativeStop").onclick = async () => {
   await window.sim.nativeStop();
   toast("原生模拟器已停止");
+  renderNativePanel();
+};
+$("btnNativeSlim").onclick = async () => {
+  // 关闭传感器通过主进程接口；重启模拟器后生效
+  try {
+    const res = await window.sim.nativeSlim();
+    toast(res.ok ? `已关闭 ${res.changed.length} 项传感器（重启模拟器后生效）` : "关闭失败：" + res.msg);
+  } catch { toast("当前版本不支持此操作"); }
+  renderNativePanel();
+};
+$("btnNativeInstallSdk").onclick = async () => {
+  if (!confirm("将下载 Android Emulator 与系统镜像（数 GB），确定继续？")) return;
+  const r = await window.sim.nativeInstallSdk();
+  toast(r.ok ? r.msg : "启动下载失败：" + r.msg);
+};
+$("btnNativeRemoveImage").onclick = async () => {
+  if (!confirm("确定删除系统镜像？删除后原生模式需重新下载。")) return;
+  const r = await window.sim.nativeRemoveImage();
+  toast(r.ok ? r.msg : "删除失败：" + r.msg);
   renderNativePanel();
 };

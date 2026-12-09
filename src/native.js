@@ -160,7 +160,9 @@ function isEmulatorRunning() {
 function createAvd() {
   if (!PATHS || !fs.existsSync(PATHS.avdmanager)) return { ok: false, msg: "缺少 avdmanager" };
   const out = run(PATHS.avdmanager, ["create", "avd", "-n", AVD_NAME, "-k", SYSTEM_IMAGE_PKG, "-d", "pixel_6", "--force"], { timeout: 120000 });
-  return { ok: true, out: String(out).trim() };
+  // P5：新建 AVD 后立即关掉传感器硬件定义
+  const slim = slimAvd();
+  return { ok: true, out: String(out).trim(), slim };
 }
 
 /** 启动 emulator（无窗口模式，窗口由 Electron 承载） */
@@ -269,10 +271,104 @@ function listPackages() {
   return r.out.split("\n").map(s => s.replace(/^package:/, "").trim()).filter(Boolean);
 }
 
+/** 读取当前通知栏里的通知（按 key 去重，过滤系统内部条目） */
+function readNotifications() {
+  const serial = emulatorSerial();
+  if (!serial) return [];
+  const r = adb(["-s", serial, "shell", "dumpsys", "notification", "--noredact"], { timeout: 20000 });
+  if (!r.ok || !r.out) return [];
+  const out = [];
+  // 每个 NotificationRecord 一块；按 key 唯一标识
+  const blocks = r.out.split(/(?=^\s*NotificationRecord[s]?\()/m);
+  for (const block of blocks) {
+    if (!/^\s*NotificationRecord/.test(block)) continue;
+    // key 形如 "-1|android|2147483647|ranker_group|1000|..."，必须取完整串才唯一
+    const keyM = /\bkey=(\S+)/.exec(block);
+    const pkgM = /\bpkg=([\w.]+)/.exec(block);
+    if (!keyM || !pkgM) continue;
+    // 系统内部排名分组条目没有可读标题，过滤掉
+    const titleM = /android\.title=String \((.*?)\)\s*$/m.exec(block);
+    const textM = /android\.text=String \((.*?)\)\s*$/m.exec(block);
+    const tickerM = /tickerText=([^\s]+)/.exec(block);
+    const title = (titleM && titleM[1] !== "null" ? titleM[1] : "") ||
+      (tickerM && tickerM[1] !== "null" ? tickerM[1] : "");
+    if (!title) continue;
+    out.push({
+      key: keyM[1].replace(/\|+$/, ""),
+      pkg: pkgM[1],
+      title,
+      text: textM && textM[1] !== "null" ? textM[1] : "",
+    });
+  }
+  return out;
+}
+
+/** 设置模拟器屏幕分辨率与密度（设备预设对齐用） */
+function applyDeviceProfile(w, h, density) {
+  const serial = emulatorSerial();
+  if (!serial) return { ok: false, msg: "emulator 未运行" };
+  const size = adb(["-s", serial, "shell", "wm", "size", `${w}x${h}`], { timeout: 15000 });
+  const dens = density
+    ? adb(["-s", serial, "shell", "wm", "density", String(density)], { timeout: 15000 })
+    : { ok: true };
+  return { ok: size.ok && dens.ok, out: size.out, densityOut: dens.out };
+}
+
+/** 镜像瘦身：关闭陀螺仪/加速度计等传感器硬件定义（呼应「不做传感器」边界）。
+ *  只改 config.ini 里的硬件定义，不动系统镜像本身；重启 emulator 后生效。
+ *  返回实际改动项，便于界面展示。 */
+function slimAvd() {
+  const dir = path.join(os.homedir(), ".android", "avd", AVD_NAME + ".avd");
+  const cfg = path.join(dir, "config.ini");
+  if (!fs.existsSync(cfg)) return { ok: false, msg: "找不到 AVD 配置文件", changed: [] };
+  const SENSOR_OFF = [
+    "gyroscope", "gyroscope_uncalibrated", "accelerometer", "accelerometer_uncalibrated",
+    "magnetic_field", "magnetic_field_uncalibrated", "orientation", "rotation_vector",
+    "pressure", "proximity", "humidity", "temperature", "light", "heading",
+    "heart_rate", "wrist_tilt", "step_counter", "step_detector", "rgbclight",
+  ];
+  const lines = fs.readFileSync(cfg, "utf8").split(/\r?\n/);
+  const changed = [];
+  const seen = new Set();
+  const out = lines.map(line => {
+    const m = /^hw\.sensors\.([a-z_]+)\s*=\s*(yes|no)\s*$/i.exec(line);
+    if (!m) return line;
+    const key = m[1].toLowerCase();
+    seen.add(key);
+    if (SENSOR_OFF.includes(key) && m[2].toLowerCase() === "yes") {
+      changed.push(key);
+      return `hw.sensors.${key} = no`;
+    }
+    return line;
+  });
+  // 镜像里没列出但属于关闭清单的，补一行（兼容不同镜像版本）
+  for (const key of SENSOR_OFF) if (!seen.has(key)) out.push(`hw.sensors.${key} = no`);
+  if (changed.length || out.length !== lines.length) {
+    fs.writeFileSync(cfg, out.join("\n"));
+  }
+  return { ok: true, changed, total: SENSOR_OFF.length };
+}
+
+/** 读取瘦身状态（界面显示「传感器已关闭 N 项」） */
+function slimStatus() {
+  const dir = path.join(os.homedir(), ".android", "avd", AVD_NAME + ".avd");
+  const cfg = path.join(dir, "config.ini");
+  if (!fs.existsSync(cfg)) return { exists: false, off: 0, on: 0 };
+  const text = fs.readFileSync(cfg, "utf8");
+  const all = [...text.matchAll(/^hw\.sensors\.([a-z_]+)\s*=\s*(yes|no)\s*$/gim)];
+  return {
+    exists: true,
+    off: all.filter(m => m[2].toLowerCase() === "no").length,
+    on: all.filter(m => m[2].toLowerCase() === "yes").length,
+  };
+}
+
 module.exports = {
   SDK, PATHS, AVD_NAME, SYSTEM_IMAGE_PKG,
   probe, detectVirtualization, detectComponents, detectAvd,
   startEmulator, stopEmulator, waitBoot, isEmulatorRunning, emulatorSerial,
   installAndLaunch, createAvd, adb,
   captureScreen, setScreenSize, listPackages,
+  readNotifications, applyDeviceProfile,
+  slimAvd, slimStatus,
 };

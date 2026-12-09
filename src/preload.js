@@ -20,6 +20,12 @@ contextBridge.exposeInMainWorld("sim", {
       try { cb(buf); } catch (err) { console.error("[native-frame] 回调异常:", err); }
     });
   },
+  onNativeNotification: (cb) => ipcRenderer.on("native-notification", (_e, n) => cb(n)),
+  nativeApplyProfile: (w, h, d) => ipcRenderer.invoke("native-apply-profile", w, h, d),
+  nativePerf: () => ipcRenderer.invoke("native-perf"),
+  nativeSlim: () => ipcRenderer.invoke("native-slim"),
+  nativeInstallSdk: () => ipcRenderer.invoke("native-install-sdk"),
+  nativeRemoveImage: () => ipcRenderer.invoke("native-remove-image"),
   // Electron 32+ 移除了 File.path，需通过 webUtils 取真实路径
   pathForFile: (file) => {
     try { return webUtils.getPathForFile(file); } catch { return file.path || file.name; }
