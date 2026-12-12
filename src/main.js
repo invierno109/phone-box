@@ -20,45 +20,141 @@ const MIME = {
   ".mp4": "video/mp4", ".webm": "video/webm", ".mp3": "audio/mpeg",
 };
 
+// 每个标签页有独立的 zip 与本地服务端口，互不干扰
+const sessions = new Map();       // id -> { zip, info, port, server }
+let sessionSeq = 0;
 let server = null;
 let serverPort = 0;
 let currentZip = null;
 let currentInfo = null;
 
-function startServer() {
-  return new Promise((resolve) => {
-    server = http.createServer(async (req, res) => {
-      try {
-        if (!currentZip) { res.writeHead(503); res.end("no apk loaded"); return; }
+// 构造一个只服务指定 zip 的静态服务（支持延迟取 zip，兼容旧单实例路径）
+function makeServer(getZip) {
+  return http.createServer(async (req, res) => {
+    try {
+      const zip = getZip();
+      if (!zip) { res.writeHead(503); res.end("no apk loaded"); return; }
         let urlPath = decodeURIComponent(req.url.split("?")[0]);
         if (urlPath === "/") urlPath = "/index.html";
         // 防目录穿越
         const entry = "assets/public" + urlPath;
-        const names = currentZip.names;
+        const names = zip.names;
         const target = names.includes(entry) ? entry
           : (names.includes("assets/public" + urlPath + "/index.html") ? "assets/public" + urlPath + "/index.html" : null);
         if (!target) {
           const fallback = names.find(n => n === "assets/public/index.html");
           if (!fallback) { res.writeHead(404); res.end("not found"); return; }
-          const buf = await currentZip.read(fallback);
+          const buf = await zip.read(fallback);
           res.writeHead(200, { "Content-Type": MIME[".html"] });
           res.end(buf);
           return;
         }
-        const buf = await currentZip.read(target);
+        const buf = await zip.read(target);
         const ext = path.extname(target).toLowerCase();
         res.writeHead(200, { "Content-Type": MIME[ext] || "application/octet-stream", "Cache-Control": "no-store" });
         res.end(buf);
       } catch (e) {
         res.writeHead(500); res.end(String(e && e.message || e));
       }
-    });
+  });
+}
+
+function startServer() {
+  return new Promise((resolve) => {
+    server = makeServer(() => currentZip);
     server.listen(0, "127.0.0.1", () => {
       serverPort = server.address().port;
       resolve(serverPort);
     });
   });
 }
+
+// ── 局域网投屏（MJPEG over HTTP，手机浏览器零依赖） ──────────
+let lanServer = null;
+let lanPort = 0;
+let lanToken = "";
+let lanWin = null;
+
+function lanHtml() {
+  return `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>投屏 · 安卓盒子</title>
+<style>
+body{margin:0;background:#111;color:#eee;font:14px system-ui;display:flex;flex-direction:column;align-items:center;min-height:100vh}
+img{width:100vw;height:100vh;object-fit:contain;display:block}
+#bar{position:fixed;bottom:0;left:0;right:0;background:rgba(0,0,0,.65);padding:6px 10px;font-size:12px;text-align:center}
+</style></head><body>
+<img src="/stream" alt="投屏画面">
+<div id="bar">安卓盒子 · 实时投屏 · 只读</div>
+</body></html>`;
+}
+
+function startLanServer(win) {
+  if (lanServer) return { ok: true, port: lanPort, token: lanToken };
+  lanToken = Math.random().toString(36).slice(2, 10);
+  lanWin = win;
+  lanServer = http.createServer(async (req, res) => {
+    const u = req.url.split("?")[0];
+    // 简单口令：URL 查询串带 t=<token>
+    const ok = req.url.includes("t=" + lanToken);
+    if (!ok) { res.writeHead(403); res.end("需要访问口令"); return; }
+    if (u === "/") {
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end(lanHtml()); return;
+    }
+    if (u === "/stream" && lanWin && !lanWin.isDestroyed()) {
+      res.writeHead(200, {
+        "Content-Type": "multipart/x-mixed-replace; boundary=frame",
+        "Cache-Control": "no-store",
+      });
+      let alive = true;
+      req.on("close", () => { alive = false; });
+      const push = async () => {
+        if (!alive || !lanWin || lanWin.isDestroyed()) return;
+        try {
+          const img = await lanWin.capturePage();
+          const buf = img.toJPEG(60);
+          res.write("--frame\r\nContent-Type: image/jpeg\r\nContent-Length: " + buf.length + "\r\n\r\n");
+          res.write(buf); res.write("\r\n");
+        } catch {}
+        if (alive) setTimeout(push, 400);
+      };
+      push();
+      return;
+    }
+    res.writeHead(404); res.end("not found");
+  });
+  return new Promise((resolve) => {
+    lanServer.listen(0, "0.0.0.0", () => {
+      lanPort = lanServer.address().port;
+      resolve({ ok: true, port: lanPort, token: lanToken });
+    });
+  });
+}
+
+function stopLanServer() {
+  if (lanServer) { try { lanServer.close(); } catch {} lanServer = null; }
+  lanPort = 0; lanWin = null;
+}
+
+function localIPs() {
+  const os = require("os");
+  const out = [];
+  const nets = os.networkInterfaces();
+  for (const name of Object.keys(nets)) {
+    for (const n of nets[name] || []) {
+      if (n.family === "IPv4" && !n.internal) out.push(n.address);
+    }
+  }
+  return out;
+}
+
+ipcMain.handle("lan-start", async (evt) => startLanServer(BrowserWindow.fromWebContents(evt.sender)));
+ipcMain.handle("lan-stop", async () => { stopLanServer(); return { ok: true }; });
+ipcMain.handle("lan-info", async () => ({
+  active: !!lanServer, port: lanPort, token: lanToken,
+  ips: lanServer ? localIPs() : [],
+}));
 
 async function loadApk(apkPath) {
   if (currentZip) { try { currentZip.close(); } catch {} currentZip = null; }
@@ -76,6 +172,56 @@ async function loadApk(apkPath) {
   }
   return info;
 }
+
+// ── 多 APK 标签页 ─────────────────────────────────────────
+async function openSession(apkPath) {
+  const zip = await openApk(apkPath);
+  const info = await inspectApk(apkPath);
+  if (info.iconEntry) {
+    try {
+      const buf = await zip.read(info.iconEntry);
+      const ext = path.extname(info.iconEntry).toLowerCase();
+      info.iconDataUrl = `data:${MIME[ext] || "image/png"};base64,${buf.toString("base64")}`;
+    } catch { info.iconDataUrl = null; }
+  }
+  const id = "tab" + (++sessionSeq);
+  const srv = makeServer(() => sessions.get(id) ? sessions.get(id).zip : null);
+  const port = await new Promise((resolve) => {
+    srv.listen(0, "127.0.0.1", () => resolve(srv.address().port));
+  });
+  sessions.set(id, { id, zip, info, port, server: srv, path: apkPath });
+  // 兼容旧逻辑：当前可用 zip 指向新标签
+  currentZip = zip; currentInfo = info; serverPort = port;
+  return { id, info, port };
+}
+
+function activateSession(id) {
+  const s = sessions.get(id);
+  if (!s) return null;
+  currentZip = s.zip; currentInfo = s.info; serverPort = s.port;
+  return { id: s.id, info: s.info, port: s.port };
+}
+
+function closeSession(id) {
+  const s = sessions.get(id);
+  if (!s) return false;
+  try { s.server.close(); } catch {}
+  try { s.zip.close(); } catch {}
+  sessions.delete(id);
+  if (currentZip === s.zip) {
+    const next = sessions.values().next().value;
+    currentZip = next ? next.zip : null;
+    currentInfo = next ? next.info : null;
+    serverPort = next ? next.port : 0;
+  }
+  return true;
+}
+
+ipcMain.handle("session-open", async (_e, apkPath) => openSession(apkPath));
+ipcMain.handle("session-list", async () =>
+  [...sessions.values()].map(s => ({ id: s.id, name: s.info.fileName, package: s.info.package, port: s.port })));
+ipcMain.handle("session-activate", async (_e, id) => activateSession(id));
+ipcMain.handle("session-close", async (_e, id) => closeSession(id));
 
 const APP_NAME = "安卓盒子";
 const APP_ID = "AndroidBox";
@@ -112,12 +258,12 @@ app.whenReady().then(async () => {
       || process.argv.find(a => /\.apk$/i.test(a) && fs.existsSync(a));
     if (arg && fs.existsSync(arg)) {
       try {
-        const info = await loadApk(arg);
-        // 关键：loadApk 可能耗时较长，页面可能已经加载完成。
+        const sess = await openSession(arg);
+        // 关键：解析 APK 可能耗时较长，页面可能已经加载完成。
         // 若此时才注册 did-finish-load，事件永不触发 → 渲染层收不到通知，
         // 且渲染层自己的 getCurrent() 兜底发生在 APK 就绪之前 → APK 永远加载不上。
         // 因此按当前加载状态决定：还在加载就等事件，已加载完立刻补发。
-        const deliver = () => win.webContents.send("apk-loaded", { info, port: serverPort });
+        const deliver = () => win.webContents.send("apk-loaded", { info: sess.info, port: sess.port, id: sess.id });
         if (win.webContents.isLoading()) win.webContents.once("did-finish-load", deliver);
         else deliver();
       } catch (e) { console.error("APK 加载失败:", e.message); }
@@ -140,13 +286,13 @@ ipcMain.handle("pick-apk", async (evt) => {
     properties: ["openFile"],
   });
   if (res.canceled || !res.filePaths.length) return { ok: false };
-  const info = await loadApk(res.filePaths[0]);
-  return { ok: true, info, port: serverPort };
+  const sess = await openSession(res.filePaths[0]);
+  return { ok: true, info: sess.info, port: sess.port, id: sess.id };
 });
 
 ipcMain.handle("load-apk-path", async (evt, p) => {
-  const info = await loadApk(p);
-  return { ok: true, info, port: serverPort };
+  const sess = await openSession(p);
+  return { ok: true, info: sess.info, port: sess.port, id: sess.id };
 });
 
 ipcMain.handle("get-current", async () => {
@@ -158,8 +304,111 @@ ipcMain.handle("open-external", async (evt, url) => {
   if (typeof url === "string" && /^https?:\/\//i.test(url)) shell.openExternal(url);
 });
 
-// ═══════════════════════════════════════════════════════════
-// 原生模式（Native Mode）—— 运行任意原生 APK
+// ── 截图 / 录屏导出 ────────────────────────────────────────
+ipcMain.handle("save-screenshot", async (evt, dataUrl) => {
+  const win = BrowserWindow.fromWebContents(evt.sender);
+  const res = await dialog.showSaveDialog(win, {
+    title: "保存截图",
+    defaultPath: "androidbox-shot.png",
+    filters: [{ name: "PNG 图片", extensions: ["png"] }],
+  });
+  if (res.canceled || !res.filePath) return { ok: false };
+  try {
+    let buf;
+    if (dataUrl && /^data:image\//.test(dataUrl)) {
+      buf = Buffer.from(dataUrl.split(",")[1] || "", "base64");
+    } else {
+      // 没传画面数据时，截整个应用窗口（含设备外壳）
+      buf = (await win.capturePage()).toPNG();
+    }
+    require("fs").writeFileSync(res.filePath, buf);
+    return { ok: true, path: res.filePath };
+  } catch (e) { return { ok: false, msg: e.message }; }
+});
+
+// 录屏：CDP screencast 抓帧 → 渲染层 canvas → MediaRecorder
+let recWin = null;
+ipcMain.handle("record-start", async (evt) => {
+  const win = BrowserWindow.fromWebContents(evt.sender);
+  try {
+    if (!recWin) {
+      win.webContents.debugger.attach("1.3");
+      recWin = win;
+      win.webContents.debugger.on("message", (_e, method, params) => {
+        if (method !== "Page.screencastFrame") return;
+        const s = recWin;
+        if (s && !s.isDestroyed()) s.webContents.send("rec-frame", params.data);
+        try {
+          s.webContents.debugger.sendCommand("Page.screencastFrameAck", { sessionId: params.sessionId });
+        } catch {}
+      });
+    }
+    win.webContents.debugger.sendCommand("Page.startScreencast", {
+      format: "jpeg", quality: 70, everyNthFrame: 2,
+    });
+    return { ok: true };
+  } catch (e) { return { ok: false, msg: e.message }; }
+});
+
+ipcMain.handle("record-stop", async () => {
+  try {
+    if (recWin && !recWin.isDestroyed()) {
+      recWin.webContents.debugger.sendCommand("Page.stopScreencast");
+      recWin.webContents.debugger.detach();
+    }
+  } catch {}
+  recWin = null;
+  return { ok: true };
+});
+
+ipcMain.handle("save-recording", async (evt, frames) => {
+  const win = BrowserWindow.fromWebContents(evt.sender);
+  const res = await dialog.showSaveDialog(win, {
+    title: "保存录屏",
+    defaultPath: "androidbox-recording.webm",
+    filters: [{ name: "WebM 视频", extensions: ["webm"] }],
+  });
+  if (res.canceled || !res.filePath) return { ok: false };
+  try {
+    const fs = require("fs");
+    // frames: base64 JPEG 数组 → 用 MediaRecorder 生成的 WebM 直接写盘
+    const buf = Buffer.isBuffer(frames) ? frames : Buffer.from(frames || "", "base64");
+    fs.writeFileSync(res.filePath, buf);
+    return { ok: true, path: res.filePath };
+  } catch (e) { return { ok: false, msg: e.message }; }
+});
+
+// ── 应用数据快照（localStorage / IndexedDB） ──────────────────
+ipcMain.handle("save-snapshot", async (evt, data) => {
+  const win = BrowserWindow.fromWebContents(evt.sender);
+  const res = await dialog.showSaveDialog(win, {
+    title: "导出应用数据快照",
+    defaultPath: "androidbox-snapshot.json",
+    filters: [{ name: "JSON 快照", extensions: ["json"] }],
+  });
+  if (res.canceled || !res.filePath) return { ok: false };
+  try {
+    require("fs").writeFileSync(res.filePath, data, "utf8");
+    return { ok: true, path: res.filePath };
+  } catch (e) { return { ok: false, msg: e.message }; }
+});
+
+ipcMain.handle("load-snapshot", async (evt) => {
+  const win = BrowserWindow.fromWebContents(evt.sender);
+  const res = await dialog.showOpenDialog(win, {
+    title: "导入应用数据快照",
+    filters: [{ name: "JSON 快照", extensions: ["json"] }],
+    properties: ["openFile"],
+  });
+  if (res.canceled || !res.filePaths.length) return { ok: false };
+  try {
+    const txt = require("fs").readFileSync(res.filePaths[0], "utf8");
+    JSON.parse(txt);  // 先验格式，避免坏文件破坏页面
+    return { ok: true, data: txt, path: res.filePaths[0] };
+  } catch (e) { return { ok: false, msg: "文件格式不对：" + e.message }; }
+});
+
+// ── 原生模式（Native Mode）—— 运行任意原生 APK
 // ═══════════════════════════════════════════════════════════
 const native = require("./native");
 let nativeTimer = null;

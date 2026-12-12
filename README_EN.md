@@ -47,7 +47,11 @@ animations, fonts and interactions match a real device — no preview distortion
 | **Landscape / portrait** | One-click rotation, the shell turns with it |
 | **Fit-to-window scaling** | Scales the whole device proportionally so nothing gets cut off |
 | **Drag & drop** | Drop an `.apk` straight onto the window |
-| **Data management** | Clear the app's localStorage in one click, or reload it |
+| **Data management** | Clear the app's localStorage in one click, reload it, or export/import a data snapshot |
+| **Screenshot & recording** | Save the current view as PNG; record a WebM clip (browser-native encoding, no extra dependency) |
+| **Multi-APK tabs** | Open several apps at once, each with its own local server and data, switch by clicking a tab |
+| **Custom devices** | Add devices with any resolution/density beyond the 6 presets; saved locally |
+| **LAN casting** | Watch the emulator from a phone browser (MJPEG stream with an access token) |
 | **Dark theme** | Carefully tuned dark palette with real depth |
 
 ## Quick start
@@ -154,8 +158,8 @@ npm run test:e2e   # end-to-end (start the app with --remote-debugging-port=9333
 
 - [ ] Multiple APKs in parallel tabs
 - [ ] App data import / export (localStorage snapshots)
-- [ ] Screen recording and screenshot export
-- [ ] More device presets (custom resolution and density)
+- [x] Screen recording and screenshot export
+- [x] More device presets (custom resolution and density)
 - [ ] LAN screen sharing (phone browser reaches the emulator on your PC)
 
 ## FAQ

@@ -1,0 +1,47 @@
+"use strict";
+// 新增功能静态一致性检查（Electron 被系统策略阻止启动时使用）
+// 覆盖：IPC 通道、DOM 元素、关键实现标记、品牌合规
+const fs = require("fs");
+const path = require("path");
+const ROOT = path.join(__dirname, "..");
+const read = f => fs.readFileSync(path.join(ROOT, f), "utf8");
+
+const main = read("src/main.js");
+const preload = read("src/preload.js");
+const renderer = read("src/renderer.js");
+const html = read("src/index.html");
+const css = read("src/style.css");
+
+let pass = 0, fail = 0;
+function check(n, c, x) { if (c) { pass++; console.log("PASS " + n); } else { fail++; console.log("FAIL " + n + (x ? " [" + x + "]" : "")); } }
+
+console.log("=== IPC 通道一致性 ===");
+const handlers = [...main.matchAll(/ipcMain\.handle\("([^"]+)"/g)].map(m => m[1]);
+const invokes = [...preload.matchAll(/ipcRenderer\.invoke\("([^"]+)"/g)].map(m => m[1]);
+check("每个 preload 调用都有主进程 handler", invokes.every(x => handlers.includes(x)),
+  invokes.filter(x => !handlers.includes(x)).join(","));
+check("IPC 数量匹配", handlers.length === invokes.length, `${handlers.length} vs ${invokes.length}`);
+
+console.log("\n=== DOM 元素完整 ===");
+const ids = [...html.matchAll(/id="([^"]+)"/g)].map(m => m[1]);
+const used = [...renderer.matchAll(/\$\("([^"]+)"\)/g)].map(m => m[1]);
+const missing = used.filter(x => !ids.includes(x));
+check("渲染层引用的元素都存在", missing.length === 0, missing.join(","));
+["tabbar", "btnAddDev", "btnShot", "btnRec", "btnExportData", "btnImportData", "btnLan",
+ "notifBanner", "nativePanel", "cdName", "cdW", "cdH", "cdDpr"].forEach(id =>
+  check(`界面含 ${id}`, ids.includes(id)));
+
+console.log("\n=== 五项功能实现标记 ===");
+check("多标签：session 管理", /const sessions = new Map/.test(main) && /session-open/.test(main) && /renderTabs/.test(renderer));
+check("数据快照：导入导出", /save-snapshot/.test(main) && /load-snapshot/.test(main) && /btnExportData/.test(renderer));
+check("截图录屏：CDP screencast + MediaRecorder", /record-start/.test(main) && /MediaRecorder/.test(renderer) && /captureStream/.test(renderer));
+check("自定义设备：持久化", /DEVICES_KEY/.test(renderer) && /custom_/.test(renderer) && /saveCustomDevices/.test(renderer));
+check("局域网投屏：MJPEG", /multipart\/x-mixed-replace/.test(main) && /0\.0\.0\.0/.test(main) && /lan-start/.test(main));
+
+console.log("\n=== 品牌合规 ===");
+const all = [main, preload, renderer, html, css].join("\n");
+["雷电", "MuMu", "BlueStacks", "夜神", "CSCS", "cscs", "抽题"].forEach(w =>
+  check(`无「${w}」`, !all.includes(w)));
+
+console.log(`\n==== ${pass}/${pass + fail} PASS, ${fail} FAIL ====`);
+process.exit(fail ? 1 : 0);

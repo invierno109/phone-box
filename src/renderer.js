@@ -3,7 +3,7 @@
 const APP_NAME = "安卓盒子";
 const APP_VERSION = "1.0.0";
 
-const DEVICES = [
+const BUILTIN = [
   { id: "pixel7", name: "Pixel 7", w: 380, h: 780, dpr: 2.75, ua: "Pixel 7" },
   { id: "galaxys24", name: "Galaxy S24", w: 384, h: 832, dpr: 3, ua: "SM-S921B" },
   { id: "xiaomi14", name: "小米 14", w: 393, h: 851, dpr: 3, ua: "23127PN0CC" },
@@ -11,6 +11,18 @@ const DEVICES = [
   { id: "fold", name: "折叠屏", w: 344, h: 882, dpr: 2.5, ua: "SM-F956B" },
   { id: "tablet", name: "平板 10.1\"", w: 800, h: 1280, dpr: 2, ua: "SM-X200" },
 ];
+
+const DEVICES_KEY = "androidbox-custom-devices-v1";
+function loadCustomDevices() {
+  try {
+    const a = JSON.parse(localStorage.getItem(DEVICES_KEY) || "[]");
+    return Array.isArray(a) ? a.filter(d => d && d.id && d.name && d.w > 0 && d.h > 0) : [];
+  } catch { return []; }
+}
+function saveCustomDevices(list) {
+  localStorage.setItem(DEVICES_KEY, JSON.stringify(list));
+}
+const DEVICES = BUILTIN.concat(loadCustomDevices());
 
 const $ = (id) => document.getElementById(id);
 let currentDevice = DEVICES[0];
@@ -48,6 +60,23 @@ function initDevices() {
     const fill = document.createElement("i"); fill.style.width = Math.round(d.h / maxH * 100) + "%";
     bar.appendChild(fill);
     b.appendChild(nm); b.appendChild(rs); b.appendChild(bar);
+    // 自定义设备可删除（内置设备不可删）
+    if (d.custom) {
+      const del = document.createElement("span");
+      del.className = "dc-del"; del.textContent = "×"; del.title = "删除自定义设备";
+      del.onclick = (e) => {
+        e.stopPropagation();
+        if (!confirm(`删除自定义设备「${d.name}」？`)) return;
+        const list = loadCustomDevices().filter(x => x.id !== d.id);
+        saveCustomDevices(list);
+        const idx = DEVICES.findIndex(x => x.id === d.id);
+        if (idx >= 0) DEVICES.splice(idx, 1);
+        if (currentDevice.id === d.id) currentDevice = DEVICES[0];
+        initDevices(); applyDevice();
+        toast("已删除自定义设备");
+      };
+      b.appendChild(del);
+    }
     b.onclick = () => {
       currentDevice = DEVICES.find(x => x.id === d.id) || DEVICES[0];
       document.querySelectorAll(".dev-card").forEach(c => c.classList.toggle("active", c.dataset.id === currentDevice.id));
@@ -67,6 +96,28 @@ function initDevices() {
     grid.appendChild(b);
   });
   applyDevice();
+  // 自定义设备表单
+  const btn = $("btnAddDev");
+  if (btn && !btn._bound) {
+    btn._bound = true;
+    btn.onclick = () => {
+      const name = $("cdName").value.trim();
+      const w = parseInt($("cdW").value, 10), h = parseInt($("cdH").value, 10);
+      const dpr = parseFloat($("cdDpr").value);
+      if (!name || !(w >= 240 && w <= 1400) || !(h >= 400 && h <= 2000) || !(dpr >= 1 && dpr <= 4)) {
+        toast("请填写有效的名称、宽高（240~1400 / 400~2000）与密度（1~4）");
+        return;
+      }
+      if (DEVICES.some(d => d.name === name)) { toast("设备名称已存在"); return; }
+      const dev = { id: "custom_" + Date.now(), name, w, h, dpr, ua: name, custom: true };
+      const list = loadCustomDevices(); list.push(dev); saveCustomDevices(list);
+      DEVICES.push(dev);
+      $("cdName").value = "";
+      currentDevice = dev;
+      initDevices(); applyDevice();
+      toast(`已添加自定义设备「${name}」`);
+    };
+  }
 }
 
 function applyDevice() {
@@ -142,12 +193,69 @@ function loadIntoFrame() {
   $("stageTip").textContent = `正在运行 ${loadedInfo ? loadedInfo.fileName : "APK"}`;
 }
 
+// 多标签：id -> { id, info, port }
+const tabs = new Map();
+let activeTabId = null;
+
+async function renderTabs() {
+  const bar = $("tabbar");
+  if (!bar) return;
+  bar.innerHTML = "";
+  const list = await window.sim.sessionList().catch(() => []);
+  // 同步本地记录（有些标签是命令行参数打开时建的）
+  for (const t of list) if (!tabs.has(t.id)) tabs.set(t.id, t);
+  for (const id of [...tabs.keys()]) if (!list.some(t => t.id === id)) tabs.delete(id);
+  tabs.forEach((t, id) => {
+    const b = document.createElement("button");
+    b.className = "apk-tab" + (id === activeTabId ? " active" : "");
+    const nm = document.createElement("span"); nm.className = "tab-name"; nm.textContent = t.name || t.info?.fileName || "APK";
+    const x = document.createElement("span"); x.className = "tab-close"; x.textContent = "×"; x.title = "关闭标签";
+    x.onclick = async (e) => {
+      e.stopPropagation();
+      await window.sim.sessionClose(id);
+      tabs.delete(id);
+      if (activeTabId === id) {
+        activeTabId = null;
+        const next = tabs.keys().next().value;
+        if (next) await switchTab(next);
+        else { loadedInfo = null; loadedPort = 0; $("appFrame").src = "about:blank"; $("placeholder").classList.remove("hidden"); }
+      }
+      renderTabs();
+    };
+    b.onclick = () => switchTab(id);
+    b.appendChild(nm); b.appendChild(x);
+    bar.appendChild(b);
+  });
+}
+
+async function switchTab(id) {
+  const t = tabs.get(id);
+  if (!t) return;
+  const r = await window.sim.sessionActivate(id);
+  if (!r) return;
+  activeTabId = id;
+  loadedPort = r.port;
+  renderApkInfo(r.info);
+  $("stPort").textContent = "127.0.0.1:" + r.port;
+  loadIntoFrame();
+  renderTabs();
+}
+
+function rememberTab(id, info, port) {
+  if (id) {
+    tabs.set(id, { id, info, port, name: info.fileName });
+    activeTabId = id;
+  }
+  renderTabs();
+}
+
 async function loadApkViaDialog() {
   const res = await window.sim.pickApk();
   if (!res || !res.ok) return;
   loadedPort = res.port;
   renderApkInfo(res.info);
   $("stPort").textContent = "127.0.0.1:" + res.port;
+  rememberTab(res.id, res.info, res.port);
   loadIntoFrame();
 }
 
@@ -165,6 +273,113 @@ function initButtons() {
       if (w && w.localStorage) { w.localStorage.clear(); toast("已清除该应用的本地数据"); loadIntoFrame(); }
       else toast("无法访问应用存储");
     } catch (e) { toast("清除失败：" + e.message); }
+  };
+  $("btnLan").onclick = async () => {
+    const cur = await window.sim.lanInfo();
+    if (cur.active) {
+      await window.sim.lanStop();
+      $("stLan").textContent = "未开启";
+      $("btnLan").textContent = "📡 开启局域网投屏";
+      toast("投屏已关闭");
+      return;
+    }
+    const r = await window.sim.lanStart();
+    if (!r.ok) return toast("投屏启动失败");
+    const urls = (r.ips || []).map(ip => `http://${ip}:${r.port}/?t=${r.token}`);
+    $("stLan").innerHTML = urls.length
+      ? `<span title="${urls.join('\n')}">已开启 · ${r.port}</span>` : `已开启 · ${r.port}`;
+    $("btnLan").textContent = "📡 关闭局域网投屏";
+    toast(urls.length ? "投屏地址：" + urls[0] : "投屏已开启（未检测到局域网 IP）");
+    console.log("[投屏地址]", urls);
+  };
+  $("btnShot").onclick = async () => {
+    const r = await window.sim.saveScreenshot("");
+    if (r.ok) toast("截图已保存");
+    else if (r.msg) toast("截图失败：" + r.msg);
+  };
+  // 录屏：CDP 帧 → 离屏 canvas → MediaRecorder
+  let rec = null;
+  const recCanvas = document.createElement("canvas");
+  const rctx = recCanvas.getContext("2d");
+  const recImage = new Image();
+  window.sim.onRecFrame((b64) => {
+    if (!rec) return;
+    recImage.onload = () => {
+      if (!rec) return;
+      recCanvas.width = recImage.naturalWidth; recCanvas.height = recImage.naturalHeight;
+      rctx.drawImage(recImage, 0, 0);
+    };
+    recImage.src = "data:image/jpeg;base64," + b64;
+  });
+  $("btnRec").onclick = async () => {
+    if (!rec) {
+      if (typeof MediaRecorder === "undefined" || !recCanvas.captureStream) {
+        return toast("当前环境不支持录屏");
+      }
+      const r = await window.sim.recordStart();
+      if (!r.ok) return toast("录屏启动失败：" + r.msg);
+      try {
+        const stream = recCanvas.captureStream(15);
+        const mime = ["video/webm;codecs=vp9", "video/webm;codecs=vp8", "video/webm"].find(
+          m => MediaRecorder.isTypeSupported(m)) || "";
+        rec = { mr: new MediaRecorder(stream, mime ? { mimeType: mime } : {}), chunks: [], tracks: [] };
+        rec.mr.ondataavailable = e => { if (e.data && e.data.size) rec && rec.chunks.push(e.data); };
+        rec.mr.onstop = async () => {
+          const chunks = rec ? rec.chunks : [];
+          rec = null;
+          await window.sim.recordStop();
+          if (!chunks.length) return toast("没有录到画面");
+          const blob = new Blob(chunks, { type: "video/webm" });
+          const buf = await blob.arrayBuffer();
+          let bin = ""; const u8 = new Uint8Array(buf);
+          for (let i = 0; i < u8.length; i += 8192) bin += String.fromCharCode.apply(null, u8.subarray(i, i + 8192));
+          const sr = await window.sim.saveRecording(btoa(bin));
+          if (sr.ok) toast("录屏已保存");
+          else if (sr.msg) toast("保存失败：" + sr.msg);
+        };
+        rec.mr.start(500);
+        stream.getTracks().forEach(t => { rec && rec.tracks.push(t); });
+        $("btnRec").textContent = "⏹ 停止录屏";
+        toast("录屏中…再次点击停止并保存");
+      } catch (e) {
+        rec = null; await window.sim.recordStop();
+        toast("录屏启动失败：" + e.message);
+      }
+    } else {
+      const r = rec;
+      rec = null;
+      $("btnRec").textContent = "⏺ 录屏";
+      r.mr.stop();
+      r.tracks.forEach(t => t.stop());
+    }
+  };
+  $("btnExportData").onclick = async () => {
+    if (!loadedInfo) return toast("还没加载 APK");
+    try {
+      const w = $("appFrame").contentWindow;
+      const ls = w && w.localStorage ? w.localStorage : null;
+      if (!ls) return toast("无法访问应用存储");
+      const data = { schema: "androidbox-snapshot/1", exportedAt: new Date().toISOString(),
+        origin: $("appFrame").src, localStorage: {} };
+      for (let i = 0; i < ls.length; i++) { const k = ls.key(i); data.localStorage[k] = ls.getItem(k); }
+      const r = await window.sim.saveSnapshot(JSON.stringify(data, null, 2));
+      if (r.ok) toast("已导出 " + Object.keys(data.localStorage).length + " 项数据");
+      else if (r.msg) toast("导出失败：" + r.msg);
+    } catch (e) { toast("导出失败：" + e.message); }
+  };
+  $("btnImportData").onclick = async () => {
+    if (!loadedInfo) return toast("还没加载 APK");
+    const r = await window.sim.loadSnapshot();
+    if (!r.ok) { if (r.msg) toast(r.msg); return; }
+    try {
+      const d = JSON.parse(r.data);
+      if (!d.localStorage || typeof d.localStorage !== "object") throw new Error("快照内容不对");
+      const w = $("appFrame").contentWindow;
+      if (!w || !w.localStorage) throw new Error("无法访问应用存储");
+      for (const [k, v] of Object.entries(d.localStorage)) w.localStorage.setItem(k, v);
+      toast("已导入 " + Object.keys(d.localStorage).length + " 项数据，即将重载");
+      setTimeout(() => loadIntoFrame(), 400);
+    } catch (e) { toast("导入失败：" + e.message); }
   };
   $("chkRotate").onchange = e => { $("device").classList.toggle("rotate", e.target.checked); fitDevice(); };
   $("chkZoom").onchange = fitDevice;
@@ -187,6 +402,7 @@ function initButtons() {
       loadedPort = res.port;
       renderApkInfo(res.info);
       $("stPort").textContent = "127.0.0.1:" + res.port;
+      rememberTab(res.id, res.info, res.port);
       loadIntoFrame();
     }
   });
@@ -234,6 +450,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     loadedPort = payload.port;
     renderApkInfo(payload.info);
     $("stPort").textContent = "127.0.0.1:" + payload.port;
+    rememberTab(payload.id, payload.info, payload.port);
     loadIntoFrame();
   });
 });

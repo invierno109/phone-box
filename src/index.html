@@ -98,10 +98,23 @@
       </div>
     </section>
 
+    <!-- 已打开的 APK 标签 -->
+    <div class="tabbar" id="tabbar"></div>
+
     <!-- 设备 -->
     <section class="blk">
       <h2>设备</h2>
       <div class="dev-grid" id="devGrid"></div>
+      <details class="custom-dev">
+        <summary>＋ 自定义设备</summary>
+        <div class="cd-form">
+          <label>名称 <input id="cdName" type="text" placeholder="我的设备" maxlength="20"></label>
+          <label>宽 <input id="cdW" type="number" min="240" max="1400" value="390"></label>
+          <label>高 <input id="cdH" type="number" min="400" max="2000" value="844"></label>
+          <label>密度 <input id="cdDpr" type="number" min="1" max="4" step="0.25" value="2"></label>
+          <button id="btnAddDev" class="ghost">添加</button>
+        </div>
+      </details>
       <div class="row">
         <label class="switch"><input type="checkbox" id="chkRotate"><span>横屏</span></label>
         <label class="switch"><input type="checkbox" id="chkZoom" checked><span>缩放适配</span></label>
@@ -113,6 +126,10 @@
       <h2>快捷操作</h2>
       <div class="act-grid">
         <button id="btnReload" class="ghost">⟳ 重载应用</button>
+        <button id="btnShot" class="ghost">📷 截图</button>
+        <button id="btnRec" class="ghost">⏺ 录屏</button>
+        <button id="btnExportData" class="ghost">⬇ 导出数据</button>
+        <button id="btnImportData" class="ghost">⬆ 导入数据</button>
         <button id="btnClear" class="ghost">🧹 清空数据</button>
       </div>
     </section>
@@ -123,6 +140,8 @@
       <div class="stat-line"><span>渲染内核</span><b>Chromium</b></div>
       <div class="stat-line"><span>本地服务</span><b id="stPort">—</b></div>
       <div class="stat-line"><span>状态</span><b id="stState">未加载 APK</b></div>
+      <div class="stat-line"><span>投屏</span><b id="stLan">未开启</b></div>
+      <button id="btnLan" class="ghost" style="width:100%;margin-top:8px">📡 开启局域网投屏</button>
     </section>
 
     <footer class="panel-foot">

@@ -7,6 +7,24 @@ contextBridge.exposeInMainWorld("sim", {
   getCurrent: () => ipcRenderer.invoke("get-current"),
   openExternal: (u) => ipcRenderer.invoke("open-external", u),
   onApkLoaded: (cb) => ipcRenderer.on("apk-loaded", (_e, payload) => cb(payload)),
+  // 多标签页
+  sessionOpen: (p) => ipcRenderer.invoke("session-open", p),
+  sessionList: () => ipcRenderer.invoke("session-list"),
+  sessionActivate: (id) => ipcRenderer.invoke("session-activate", id),
+  sessionClose: (id) => ipcRenderer.invoke("session-close", id),
+  // 局域网投屏
+  lanStart: () => ipcRenderer.invoke("lan-start"),
+  lanStop: () => ipcRenderer.invoke("lan-stop"),
+  lanInfo: () => ipcRenderer.invoke("lan-info"),
+  // 截图 / 录屏
+  saveScreenshot: (dataUrl) => ipcRenderer.invoke("save-screenshot", dataUrl),
+  saveRecording: (data) => ipcRenderer.invoke("save-recording", data),
+  recordStart: () => ipcRenderer.invoke("record-start"),
+  recordStop: () => ipcRenderer.invoke("record-stop"),
+  onRecFrame: (cb) => ipcRenderer.on("rec-frame", (_e, d) => cb(d)),
+  // 应用数据快照
+  saveSnapshot: (data) => ipcRenderer.invoke("save-snapshot", data),
+  loadSnapshot: () => ipcRenderer.invoke("load-snapshot"),
   // 原生模式
   nativeProbe: () => ipcRenderer.invoke("native-probe"),
   nativeStart: () => ipcRenderer.invoke("native-start"),
