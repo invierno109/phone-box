@@ -170,6 +170,47 @@ button.ghost:hover { border-color: var(--brand-2); color: var(--fg); background:
 }
 .device-scaler { transform-origin: center center; transition: transform .2s ease; }
 
+/* ── 坐标映射校准面板 ── */
+.mapping-cal { margin-top: 9px; font-size: 11.5px; }
+.mapping-cal > summary { cursor: pointer; color: var(--muted); padding: 3px 0; }
+.mapping-cal > summary:hover { color: var(--brand); }
+.mc-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 7px 9px; margin-top: 8px; }
+.mc-grid label { display: flex; flex-direction: column; gap: 3px; color: var(--muted); }
+.mc-grid select, .mc-grid input[type=range] { width: 100%; }
+.mc-grid select {
+  background: var(--bg-2); color: var(--fg); border: 1px solid var(--border);
+  border-radius: 5px; padding: 3px 5px; font-size: 11px;
+}
+.mc-val { color: var(--brand); font-family: Consolas, monospace; }
+.mc-checks { flex-direction: row !important; flex-wrap: wrap; gap: 8px !important; }
+.mc-checks span { display: flex; align-items: center; gap: 3px; }
+.mc-readout {
+  margin-top: 8px; padding: 6px 8px; border-radius: 5px;
+  background: var(--bg-2); border: 1px solid var(--border-soft);
+  color: var(--fg-2); font-family: Consolas, monospace; font-size: 10.5px; line-height: 1.5;
+}
+.mc-actions { margin-top: 7px; }
+.map-guide {
+  position: absolute; pointer-events: none; z-index: 8;
+  border: 2px dashed rgba(94,231,168,.85); border-radius: 3px;
+  box-shadow: 0 0 0 1px rgba(0,0,0,.5), inset 0 0 0 1px rgba(0,0,0,.35);
+}
+.map-guide::before, .map-guide::after {
+  content: ""; position: absolute; background: rgba(94,231,168,.5);
+}
+.map-guide::before { left: 50%; top: 0; bottom: 0; width: 1px; }
+.map-guide::after { top: 50%; left: 0; right: 0; height: 1px; }
+.map-cross {
+  position: absolute; width: 22px; height: 22px; z-index: 9;
+  pointer-events: none; transform: translate(-50%, -50%);
+  border: 2px solid #ff5d5d; border-radius: 50%; box-shadow: 0 0 0 1px #000;
+}
+.map-cross::before, .map-cross::after {
+  content: ""; position: absolute; background: #ff5d5d;
+}
+.map-cross::before { left: 50%; top: -7px; bottom: -7px; width: 1px; }
+.map-cross::after { top: 50%; left: -7px; right: -7px; height: 1px; }
+
 /* ── 沉浸模式：屏幕铺满舞台，隐藏机身/状态栏/导航条/侧键 ── */
 body.immersive .app > .panel { display: none; }
 body.immersive .stage-bar { padding: 6px 12px; }

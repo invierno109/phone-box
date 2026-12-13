@@ -169,6 +169,10 @@ function fitDevice() {
   const needH = rotate ? baseW : baseH;
   const scale = $("chkZoom").checked ? Math.min(1, availW / needW, availH / needH) : 1;
   scaler.style.transform = `scale(${scale})`;
+  // 映射框位置随设备尺寸/旋转变化
+  if (typeof drawMapGuide === "function") {
+    requestAnimationFrame(() => { drawMapGuide(); updateMapReadout(); });
+  }
 }
 
 function renderApkInfo(info) {
@@ -573,37 +577,151 @@ window.sim.onNativeFrame((b64) => {
   // 直接用 data URL：file:// 页面下 blob: 会被 CSP 拒绝（img-src 不匹配 null origin），
   // data: 则始终可用。主进程送来的是 base64 的 JPEG。
   img.src = "data:image/jpeg;base64," + b64;
+  // 通知映射层刷新画面尺寸（原生模式刚启动 / 分辨率变化时）
+  if (!window._mapFrameNotified) {
+    window._mapFrameNotified = true;
+    window.dispatchEvent(new Event("native-frame-ready"));
+  }
 });
 
-// P4/P5 之后：游戏输入转发（原生模式）
+// 坐标映射配置（可编辑 + 持久化）
+const MAP_KEY = "androidbox-coordinate-mapping-v1";
+function loadMapCfg() {
+  try {
+    const o = JSON.parse(localStorage.getItem(MAP_KEY) || "{}");
+    return window.Mapping ? window.Mapping.clampCfg(o) : window.Mapping.defaults();
+  } catch { return window.Mapping ? window.Mapping.defaults() : {}; }
+}
+function saveMapCfg(cfg) {
+  try { localStorage.setItem(MAP_KEY, JSON.stringify(cfg)); } catch {}
+}
+let mapCfg = loadMapCfg();
+
+// 原生模式画面渲染的 object-fit 与映射配置保持一致
+function applyMapFit() {
+  const img = $("nativeFrame");
+  if (img) img.style.objectFit = mapCfg.fit === "none" ? "contain" : mapCfg.fit;
+}
+// 映射框 / 准星叠加层
+function drawMapGuide() {
+  const img = $("nativeFrame"), guide = $("mapGuide");
+  if (!img || !guide || !frameSizeCache) return;
+  const r = img.getBoundingClientRect();
+  const a = window.Mapping.activeRect(r.width, r.height, frameSizeCache.w, frameSizeCache.h, mapCfg);
+  if (!a) return;
+  guide.style.left = a.x + "px"; guide.style.top = a.y + "px";
+  guide.style.width = a.w + "px"; guide.style.height = a.h + "px";
+  guide.classList.toggle("hidden", !mapCfg.showGuide);
+}
+function updateMapReadout(extra) {
+  const el = $("mcReadout");
+  if (!el) return;
+  const f = frameSizeCache ? `${frameSizeCache.w}×${frameSizeCache.h}` : "—";
+  const img = $("nativeFrame");
+  let act = "—";
+  if (img && frameSizeCache) {
+    const r = img.getBoundingClientRect();
+    const a = window.Mapping.activeRect(r.width, r.height, frameSizeCache.w, frameSizeCache.h, mapCfg);
+    if (a) act = `${Math.round(a.w)}×${Math.round(a.h)} @${Math.round(a.x)},${Math.round(a.y)}`;
+  }
+  el.textContent = `画面 ${f} | 有效区 ${act}${extra ? " | " + extra : ""}`;
+}
+
+// 面板控件绑定
+function initMapControls() {
+  const bind = (id, key, fmt) => {
+    const el = $(id);
+    if (!el || el._bound) return;
+    el._bound = true;
+    const apply = () => {
+      let v = el.type === "checkbox" ? el.checked : el.value;
+      mapCfg[key] = v;
+      mapCfg = window.Mapping.clampCfg(mapCfg);
+      saveMapCfg(mapCfg);
+      const label = $("mc" + key[0].toUpperCase() + key.slice(1) + "V");
+      if (label && fmt) label.textContent = fmt(v);
+      applyMapFit(); drawMapGuide(); updateMapReadout();
+    };
+    el.addEventListener("input", apply);
+    el.addEventListener("change", apply);
+    // 初始化控件显示
+    if (el.type === "checkbox") el.checked = !!mapCfg[key];
+    else el.value = mapCfg[key];
+    const label = $("mc" + key[0].toUpperCase() + key.slice(1) + "V");
+    if (label && fmt) label.textContent = fmt(el.value);
+  };
+  bind("mcFit", "fit");
+  bind("mcZoom", "zoom", v => Number(v).toFixed(2) + "×");
+  bind("mcOffsetX", "offsetX", v => Math.round(Number(v) * 100) + "%");
+  bind("mcOffsetY", "offsetY", v => Math.round(Number(v) * 100) + "%");
+  bind("mcRotate", "rotate", v => v + "°");
+  bind("mcFlipX", "flipX");
+  bind("mcFlipY", "flipY");
+  // 叠加层开关（独立于映射参数，但也持久化）
+  for (const id of ["mcGuide", "mcCross"]) {
+    const el = $(id);
+    if (!el || el._bound) continue;
+    el._bound = true;
+    const key = id === "mcGuide" ? "showGuide" : "showCross";
+    if (mapCfg[key] !== undefined) el.checked = !!mapCfg[key];
+    el.addEventListener("change", () => {
+      mapCfg[key] = el.checked;
+      saveMapCfg(mapCfg);
+      drawMapGuide();
+    });
+  }
+  const reset = $("mcReset");
+  if (reset && !reset._bound) {
+    reset._bound = true;
+    reset.onclick = () => {
+      mapCfg = window.Mapping.defaults();
+      mapCfg.showGuide = true; mapCfg.showCross = true;
+      saveMapCfg(mapCfg);
+      $("mcGuide").checked = true; $("mcCross").checked = true;
+      initMapControls();
+      applyMapFit(); drawMapGuide(); updateMapReadout();
+      toast("坐标映射已恢复默认");
+    };
+  }
+  applyMapFit();
+}
+
+// 游戏输入转发（原生模式）
+let frameSizeCache = null;
 (function initGameInput() {
   const img = $("nativeFrame");
   if (!img) return;
-  let down = null;
-  let frame = null;   // 缓存画面像素尺寸，避免每个事件都 screencap
 
-  const toDevice = (ev) => {
+  const toDevice = async (ev) => {
     const r = img.getBoundingClientRect();
-    if (!frame || !r.width || !r.height) return null;
-    // object-fit: contain 会有 letterbox，需按实际渲染区域换算
-    const ar = frame.w / frame.h, br = r.width / r.height;
-    let dw = r.width, dh = r.height, ox = 0, oy = 0;
-    if (ar > br) { dh = r.width / ar; oy = (r.height - dh) / 2; }
-    else { dw = r.height * ar; ox = (r.width - dw) / 2; }
-    const x = (ev.clientX - r.left - ox) / dw * frame.w;
-    const y = (ev.clientY - r.top - oy) / dh * frame.h;
-    if (x < 0 || y < 0 || x > frame.w || y > frame.h) return null;
-    return { x, y };
+    if (!frameSizeCache || !r.width || !r.height) return null;
+    const px = ev.clientX - r.left, py = ev.clientY - r.top;
+    return window.Mapping.toDevice(px, py, r.width, r.height,
+      frameSizeCache.w, frameSizeCache.h, mapCfg);
+  };
+  const showCross = (dev) => {
+    const cross = $("mapCross");
+    if (!cross || !frameSizeCache || !mapCfg.showCross) return;
+    const r = img.getBoundingClientRect();
+    const s = window.Mapping.toScreen(dev.x, dev.y, r.width, r.height,
+      frameSizeCache.w, frameSizeCache.h, mapCfg);
+    if (!s) return;
+    cross.style.left = s.x + "px"; cross.style.top = s.y + "px";
+    cross.classList.remove("hidden");
+    clearTimeout(showCross._t);
+    showCross._t = setTimeout(() => cross.classList.add("hidden"), 1500);
   };
 
   img.addEventListener("pointerdown", async (e) => {
     if (runMode !== "native") return;
-    if (!frame) frame = await window.sim.nativeFrameSize();
-    const p = toDevice(e);
+    if (!frameSizeCache) frameSizeCache = await window.sim.nativeFrameSize();
+    const p = await toDevice(e);
     if (!p) return;
     e.preventDefault();
     img.setPointerCapture && img.setPointerCapture(e.pointerId);
     down = { x: p.x, y: p.y, t: Date.now() };
+    showCross(p);
+    updateMapReadout(`点击 → ${p.x},${p.y}`);
     window.sim.nativeInput("tap", p.x, p.y).catch(() => {});
   });
 
@@ -611,10 +729,9 @@ window.sim.onNativeFrame((b64) => {
     if (runMode !== "native" || !down) return;
     const start = down;
     down = null;
-    const p = toDevice(e);
+    const p = await toDevice(e);
     if (!p) return;
     const dist = Math.hypot(p.x - start.x, p.y - start.y);
-    // 移动超过阈值视为滑动（tap 已在 down 时发出，这里补一次 swipe）
     if (dist > 24) {
       e.preventDefault();
       window.sim.nativeInput("swipe", start.x, start.y, p.x, p.y).catch(() => {});
@@ -632,11 +749,21 @@ window.sim.onNativeFrame((b64) => {
     if (runMode !== "native" || !immersive) return;
     const code = KEYMAP[e.key];
     if (code === undefined) return;
-    // Esc 在沉浸模式优先用于退出
     if (e.key === "Escape") return;
     e.preventDefault();
     window.sim.nativeInput("key", code).catch(() => {});
   });
+
+  // 画面尺寸缓存：进入原生模式或每次帧到达时刷新
+  window.addEventListener("native-frame-ready", () => {
+    window.sim.nativeFrameSize().then(f => {
+      if (f && (!frameSizeCache || f.w !== frameSizeCache.w || f.h !== frameSizeCache.h)) {
+        frameSizeCache = f; drawMapGuide(); updateMapReadout();
+      }
+    }).catch(() => {});
+  });
+  window.addEventListener("resize", () => { drawMapGuide(); updateMapReadout(); });
+  initMapControls();
 })();
 
 // P4：通知横幅（3 秒后自动收起）

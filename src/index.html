@@ -94,6 +94,46 @@
           <button id="btnNativeInstallSdk" class="ghost-btn np-btn">下载镜像</button>
           <button id="btnNativeRemoveImage" class="ghost-btn np-btn">删除镜像</button>
         </div>
+        <details class="mapping-cal">
+          <summary>🎯 坐标映射校准</summary>
+          <div class="mc-grid">
+            <label>拟合模式
+              <select id="mcFit">
+                <option value="contain">contain（等比留黑边）</option>
+                <option value="cover">cover（填满裁切）</option>
+                <option value="fill">fill（拉伸铺满）</option>
+                <option value="none">none（原始尺寸）</option>
+              </select>
+            </label>
+            <label>缩放 <span id="mcZoomV" class="mc-val">1.00×</span>
+              <input id="mcZoom" type="range" min="0.3" max="3" step="0.05" value="1">
+            </label>
+            <label>水平偏移 <span id="mcOffsetXV" class="mc-val">0%</span>
+              <input id="mcOffsetX" type="range" min="-0.5" max="0.5" step="0.01" value="0">
+            </label>
+            <label>垂直偏移 <span id="mcOffsetYV" class="mc-val">0%</span>
+              <input id="mcOffsetY" type="range" min="-0.5" max="0.5" step="0.01" value="0">
+            </label>
+            <label>旋转
+              <select id="mcRotate">
+                <option value="0">0°</option><option value="90">90°</option>
+                <option value="180">180°</option><option value="270">270°</option>
+              </select>
+            </label>
+            <label class="mc-checks">
+              <span><input id="mcFlipX" type="checkbox"> 水平翻转</span>
+              <span><input id="mcFlipY" type="checkbox"> 垂直翻转</span>
+            </label>
+            <label class="mc-checks">
+              <span><input id="mcGuide" type="checkbox" checked> 显示映射框</span>
+              <span><input id="mcCross" type="checkbox" checked> 点击准星</span>
+            </label>
+          </div>
+          <div class="mc-readout" id="mcReadout">画面 — | 有效区 — | 上次点击 —</div>
+          <div class="mc-actions">
+            <button id="mcReset" class="ghost-btn np-btn">恢复默认</button>
+          </div>
+        </details>
         <p class="np-tip">原生模式启动官方 Android Emulator（Android 14），可运行任意原生 App 与游戏。首次启动约需 30~60 秒。</p>
       </div>
     </section>
@@ -188,6 +228,8 @@
             <div class="viewport" id="viewport">
               <iframe id="appFrame" title="APK 应用"></iframe>
               <img id="nativeFrame" class="native-frame hidden" alt="原生模式画面">
+              <div id="mapGuide" class="map-guide hidden"></div>
+              <div id="mapCross" class="map-cross hidden"></div>
               <div id="notifBanner" class="notif-banner hidden"></div>
               <div class="placeholder" id="placeholder">
                 <div class="ph-box">
@@ -214,6 +256,7 @@
 </div>
 <div id="toast" class="toast hidden"></div>
 <button class="immersive-exit" id="btnExitImmersive" title="Esc 退出">✕ 退出沉浸（Esc）</button>
+<script src="mapping.js"></script>
 <script src="renderer.js"></script>
 </body>
 </html>

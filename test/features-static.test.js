@@ -47,6 +47,18 @@ check("游戏输入：tap/swipe/key", /nativeInput\("tap"/.test(renderer) && /na
 check("游戏输入：主进程 adb input", /sendInput/.test(main) && /input.*tap|"tap"/.test(main));
 check("游戏：iframe 允许指针锁定", /allow-pointer-lock/.test(renderer));
 
+console.log("\n=== 可编辑坐标映射 ===");
+const mapping = read("src/mapping.js");
+check("映射纯函数模块存在", /function toDevice/.test(mapping) && /function toScreen/.test(mapping));
+check("支持四种拟合模式", /contain/.test(mapping) && /cover/.test(mapping) && /fill/.test(mapping) && /none/.test(mapping));
+check("支持缩放/偏移/旋转/翻转", /zoom/.test(mapping) && /offsetX/.test(mapping) && /rotate/.test(mapping) && /flipX/.test(mapping));
+check("映射配置持久化", /MAP_KEY/.test(renderer) && /localStorage\.setItem/.test(renderer));
+check("校准面板控件齐全", ["mcFit","mcZoom","mcOffsetX","mcOffsetY","mcRotate","mcFlipX","mcFlipY","mcReset"]
+  .every(id => ids.includes(id)));
+check("映射框与准星叠加层", /mapGuide/.test(html) && /mapCross/.test(html) && /drawMapGuide/.test(renderer));
+check("画面拟合随配置同步", /style\.objectFit = mapCfg\.fit/.test(renderer));
+check("映射模块浏览器可用", /window\.Mapping = API/.test(mapping));
+
 console.log("\n=== 品牌合规 ===");
 const all = [main, preload, renderer, html, css].join("\n");
 // 品牌黑名单按字符拼接构造：这些词本身不该出现在仓库的任何文本里，
