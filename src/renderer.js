@@ -194,7 +194,14 @@ function renderApkInfo(info) {
   $("iSize").textContent = fmtSize(info.size);
   $("iEntries").textContent = info.entries;
   $("iPerms").textContent = (info.permissions || []).length;
-  $("iWeb").textContent = info.hasWebAssets ? (info.webRoot || "").replace(/\/$/, "") : "无（原生 APK）";
+  $("iWeb").textContent = info.hasWebAssets
+    ? (info.webRoot || "").replace(/\/$/, "") + "/" + (info.entryHtml || "")
+    : "无（纯原生包，仅能静态查看，无法在 Windows 运行）";
+  const plat = $("iPlatform");
+  if (plat) {
+    const names = { apk: "Android · APK", ipa: "iOS · IPA", hap: "HarmonyOS · HAP" };
+    plat.textContent = names[info.kind] || info.platform || "—";
+  }
   const ul = $("permList");
   ul.innerHTML = "";
   const perms = info.permissions || [];
@@ -428,7 +435,7 @@ function initButtons() {
     e.preventDefault();
     const f = e.dataTransfer.files[0];
     if (!f) return;
-    if (!/\.apk$/i.test(f.name)) return toast("请拖入 .apk 文件");
+    if (!/\.(apk|ipa|hap|hsp|app)$/i.test(f.name)) return toast("请拖入 .apk / .ipa / .hap 文件");
     const p = window.sim.pathForFile(f);
     if (!p) return toast("无法读取文件路径，请用「打开 APK 文件」按钮");
     const res = await window.sim.loadApkPath(p);

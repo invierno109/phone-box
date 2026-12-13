@@ -59,6 +59,14 @@ check("映射框与准星叠加层", /mapGuide/.test(html) && /mapCross/.test(ht
 check("画面拟合随配置同步", /style\.objectFit = mapCfg\.fit/.test(renderer));
 check("映射模块浏览器可用", /window\.Mapping = API/.test(mapping));
 
+console.log("\n=== IPA / HAP 打开使用 ===");
+check("包类型识别集成", /inspectPackage/.test(main) && /detectKind/.test(main));
+check("文件对话框支持多格式", /"ipa", "hap"/.test(main));
+check("拖拽支持多格式", /\.ipa\|hap/.test(renderer) || /ipa|hap/.test(renderer));
+check("通用服务支持任意 root", /ctx\.root/.test(main) && /entryHtml/.test(main));
+check("平台与边界标注", /iPlatform/.test(renderer) && /仅能静态查看/.test(renderer));
+check("Web 资源探测模块", /detectIpaWeb/.test(read("src/packages.js")) && /detectHapWeb/.test(read("src/packages.js")));
+
 console.log("\n=== 品牌合规 ===");
 const all = [main, preload, renderer, html, css].join("\n");
 // 品牌黑名单按字符拼接构造：这些词本身不该出现在仓库的任何文本里，

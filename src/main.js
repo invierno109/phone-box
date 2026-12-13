@@ -7,7 +7,8 @@ const { app, BrowserWindow, ipcMain, dialog, shell, nativeImage, Notification } 
 const path = require("path");
 const fs = require("fs");
 const http = require("http");
-const { openApk, inspectApk } = require("./apk");
+const { openApk } = require("./apk");
+const { inspectPackage, detectKind } = require("./packages");
 
 const MIME = {
   ".html": "text/html; charset=utf-8",
@@ -28,34 +29,41 @@ let serverPort = 0;
 let currentZip = null;
 let currentInfo = null;
 
-// 构造一个只服务指定 zip 的静态服务（支持延迟取 zip，兼容旧单实例路径）
-function makeServer(getZip) {
+// 构造静态服务：支持任意包内资源根（APK 的 assets/public、IPA 的 www、HAP 的 rawfile）
+// getCtx() 返回 { zip, root, entryHtml }，兼容旧路径只传 zip 的情况
+function makeServer(getCtx) {
   return http.createServer(async (req, res) => {
     try {
-      const zip = getZip();
-      if (!zip) { res.writeHead(503); res.end("no apk loaded"); return; }
-        let urlPath = decodeURIComponent(req.url.split("?")[0]);
-        if (urlPath === "/") urlPath = "/index.html";
-        // 防目录穿越
-        const entry = "assets/public" + urlPath;
-        const names = zip.names;
-        const target = names.includes(entry) ? entry
-          : (names.includes("assets/public" + urlPath + "/index.html") ? "assets/public" + urlPath + "/index.html" : null);
-        if (!target) {
-          const fallback = names.find(n => n === "assets/public/index.html");
-          if (!fallback) { res.writeHead(404); res.end("not found"); return; }
-          const buf = await zip.read(fallback);
-          res.writeHead(200, { "Content-Type": MIME[".html"] });
-          res.end(buf);
-          return;
-        }
-        const buf = await zip.read(target);
-        const ext = path.extname(target).toLowerCase();
-        res.writeHead(200, { "Content-Type": MIME[ext] || "application/octet-stream", "Cache-Control": "no-store" });
-        res.end(buf);
-      } catch (e) {
-        res.writeHead(500); res.end(String(e && e.message || e));
+      const ctx = getCtx();
+      const zip = ctx && (ctx.zip || ctx);
+      if (!zip) { res.writeHead(503); res.end("no package loaded"); return; }
+      const root = (ctx && ctx.root) || "assets/public";
+      const entry = (ctx && ctx.entryHtml) || "index.html";
+      let urlPath = decodeURIComponent(req.url.split("?")[0]);
+      if (urlPath === "/") urlPath = "/" + entry;
+      // 防目录穿越
+      const rel = urlPath.replace(/^\/+/, "").replace(/\.\.\//g, "");
+      const entryName = root ? root.replace(/\/$/, "") + "/" + rel : rel;
+      const names = zip.names;
+      let target = names.find(n => n === entryName);
+      if (!target) {
+        target = names.find(n => n === entryName + "/index.html" || n === entryName + "/" + entry);
       }
+      if (!target) {
+        const fallback = root ? root.replace(/\/$/, "") + "/" + entry : entry;
+        if (!names.includes(fallback)) { res.writeHead(404); res.end("not found"); return; }
+        const buf = await zip.read(fallback);
+        res.writeHead(200, { "Content-Type": MIME[".html"] || "text/html; charset=utf-8" });
+        res.end(buf);
+        return;
+      }
+      const buf = await zip.read(target);
+      const ext = path.extname(target).toLowerCase();
+      res.writeHead(200, { "Content-Type": MIME[ext] || "application/octet-stream", "Cache-Control": "no-store" });
+      res.end(buf);
+    } catch (e) {
+      res.writeHead(500); res.end(String(e && e.message || e));
+    }
   });
 }
 
@@ -160,7 +168,7 @@ async function loadApk(apkPath) {
   if (currentZip) { try { currentZip.close(); } catch {} currentZip = null; }
   const zip = await openApk(apkPath);
   currentZip = zip;
-  const info = await inspectApk(apkPath);
+  const info = await inspectPackage(apkPath);
   currentInfo = info;
   // 图标单独取出（data URL 传给渲染层显示）
   if (info.iconEntry) {
@@ -176,7 +184,7 @@ async function loadApk(apkPath) {
 // ── 多 APK 标签页 ─────────────────────────────────────────
 async function openSession(apkPath) {
   const zip = await openApk(apkPath);
-  const info = await inspectApk(apkPath);
+  const info = await inspectPackage(apkPath);
   if (info.iconEntry) {
     try {
       const buf = await zip.read(info.iconEntry);
@@ -185,7 +193,10 @@ async function openSession(apkPath) {
     } catch { info.iconDataUrl = null; }
   }
   const id = "tab" + (++sessionSeq);
-  const srv = makeServer(() => sessions.get(id) ? sessions.get(id).zip : null);
+  const srv = makeServer(() => {
+    const s = sessions.get(id);
+    return s ? { zip: s.zip, root: s.info.webRoot || "assets/public", entryHtml: s.info.entryHtml || "index.html" } : null;
+  });
   const port = await new Promise((resolve) => {
     srv.listen(0, "127.0.0.1", () => resolve(srv.address().port));
   });
@@ -282,7 +293,7 @@ ipcMain.handle("pick-apk", async (evt) => {
   const win = BrowserWindow.fromWebContents(evt.sender);
   const res = await dialog.showOpenDialog(win, {
     title: "选择要运行的 APK",
-    filters: [{ name: "APK 安装包", extensions: ["apk"] }],
+    filters: [{ name: "应用安装包", extensions: ["apk", "ipa", "hap", "hsp", "app"] }],
     properties: ["openFile"],
   });
   if (res.canceled || !res.filePaths.length) return { ok: false };
