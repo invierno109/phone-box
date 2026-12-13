@@ -74,16 +74,62 @@ check("纯原生 IPA 无 Web 资源", p.detectIpaWeb(["Payload/A.app/Info.plist"
 check("HAP 入口唯一 html", !!(p.detectHapWeb(["resources/rawfile/main.html"]) || {}).entry);
 
 console.log("\n=== 真实合成包端到端（IPA / HAP）===");
+const fs = require("fs"), os = require("os"), path = require("path");
+
+// 构造最小 ZIP（store 模式），让测试自包含、不依赖外部样例文件
+function makeZip(entries) {
+  const parts = [], central = [];
+  let off = 0;
+  for (const [name, data] of entries) {
+    const nb = Buffer.from(name), db = Buffer.from(data);
+    const h = Buffer.alloc(30);
+    h.writeUInt32LE(0x04034b50, 0); h.writeUInt16LE(20, 4); h.writeUInt32LE(db.length, 18);
+    h.writeUInt32LE(db.length, 22); h.writeUInt16LE(nb.length, 26);
+    parts.push(h, nb, db);
+    const c = Buffer.alloc(46);
+    c.writeUInt32LE(0x02014b50, 0); c.writeUInt16LE(20, 4); c.writeUInt16LE(20, 6);
+    c.writeUInt32LE(db.length, 20); c.writeUInt32LE(db.length, 24); c.writeUInt16LE(nb.length, 28);
+    central.push({ buf: c, nb, off });
+    off += h.length + nb.length + db.length;
+  }
+  let cdOff = 0; for (const x of parts) cdOff += x.length;
+  const cds = [];
+  for (const x of central) { x.buf.writeUInt32LE(x.off, 42); cds.push(x.buf, x.nb); }
+  let cdSize = 0; for (const b of cds) cdSize += b.length;
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(central.length, 8);
+  end.writeUInt16LE(central.length, 10); end.writeUInt32LE(cdSize, 12); end.writeUInt32LE(cdOff, 16);
+  return Buffer.concat([...parts, ...cds, end]);
+}
+
 (async () => {
-  for (const f of ["E:/rmf/_testipa.ipa", "E:/rmf/_testhap.hap"]) {
-    if (!require("fs").existsSync(f)) continue;
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "ab-pkg-test-"));
+  const plist = '<?xml version="1.0"?><plist version="1.0"><dict>' +
+    '<key>CFBundleIdentifier</key><string>com.test.game</string>' +
+    '<key>CFBundleShortVersionString</key><string>1.2.0</string></dict></plist>';
+  const samples = [
+    ["_testipa.ipa", [
+      ["Payload/G.app/Info.plist", plist],
+      ["Payload/G.app/www/index.html", "<h1>IPA WEB OK</h1>"],
+      ["Payload/G.app/www/app.js", "console.log(1)"],
+    ]],
+    ["_testhap.hap", [
+      ["module.json5", '{ module: { name: "com.test.hap", reqPermissions: [{name: "ohos.permission.INTERNET"}] } }'],
+      ["resources/rawfile/index.html", "<h1>HAP WEB OK</h1>"],
+    ]],
+  ];
+  for (const [name, entries] of samples) {
+    const f = path.join(tmp, name);
+    fs.writeFileSync(f, makeZip(entries));
     try {
       const i = await p.inspectPackage(f);
-      check(`${require("path").basename(f)} 解析成功`, !!i.package && i.hasWebAssets === true,
+      check(`${name} 解析成功`, !!i.package && i.hasWebAssets === true,
         JSON.stringify({ pkg: i.package, web: i.webRoot }));
-      check(`${require("path").basename(f)} 平台标注`, !!i.platform && !!i.kind, `${i.platform}/${i.kind}`);
-    } catch (e) { check(`${require("path").basename(f)} 解析`, false, e.message); }
+      check(`${name} 平台标注`, !!i.platform && !!i.kind, `${i.platform}/${i.kind}`);
+    } catch (e) { check(`${name} 解析`, false, e.message); }
+    try { fs.unlinkSync(f); } catch {}
   }
+  try { fs.rmdirSync(tmp); } catch {}
   console.log(`\n==== ${pass}/${pass + fail} PASS, ${fail} FAIL ====`);
   process.exit(fail ? 1 : 0);
 })();
