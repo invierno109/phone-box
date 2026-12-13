@@ -363,6 +363,46 @@ function slimStatus() {
   };
 }
 
+/** 把窗口内的手势/按键转成 adb input，让原生模式下的游戏可交互 */
+function sendInput(kind, a, b, c, d) {
+  const serial = emulatorSerial();
+  if (!serial) return { ok: false, msg: "emulator 未运行" };
+  let args;
+  if (kind === "tap") {
+    args = ["shell", "input", "tap", String(Math.round(a)), String(Math.round(b))];
+  } else if (kind === "swipe") {
+    // x1 y1 x2 y2 [duration(ms)]
+    args = ["shell", "input", "swipe", String(Math.round(a)), String(Math.round(b)),
+      String(Math.round(c)), String(Math.round(d)), "120"];
+  } else if (kind === "key") {
+    args = ["shell", "input", "keyevent", String(a)];
+  } else if (kind === "text") {
+    args = ["shell", "input", "text", String(a)];
+  } else {
+    return { ok: false, msg: "未知输入类型" };
+  }
+  const r = adb(["-s", serial].concat(args), { timeout: 20000 });
+  return { ok: r.ok, out: r.out };
+}
+
+/** 读取模拟器当前分辨率（坐标换算用） */
+function screenSize() {
+  const serial = emulatorSerial();
+  if (!serial) return null;
+  const r = adb(["-s", serial, "shell", "wm", "size"], { timeout: 15000 });
+  if (!r.ok) return null;
+  const m = /(\d+)x(\d+)/.exec(r.out);
+  return m ? { w: Number(m[1]), h: Number(m[2]) } : null;
+}
+
+/** 读取 nativeFrame 像素尺寸（adb screencap 的原始分辨率） */
+function frameSize() {
+  const buf = captureScreen();
+  if (!buf || buf.length < 24) return null;
+  // PNG IHDR: 宽高在字节 16~23
+  return { w: buf.readUInt32BE(16), h: buf.readUInt32BE(20) };
+}
+
 module.exports = {
   SDK, PATHS, AVD_NAME, SYSTEM_IMAGE_PKG,
   probe, detectVirtualization, detectComponents, detectAvd,
@@ -371,4 +411,5 @@ module.exports = {
   captureScreen, setScreenSize, listPackages,
   readNotifications, applyDeviceProfile,
   slimAvd, slimStatus,
+  sendInput, screenSize, frameSize,
 };

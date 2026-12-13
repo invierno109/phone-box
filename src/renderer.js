@@ -132,7 +132,31 @@ function applyDevice() {
 }
 
 // 缩放适配：按可视区域把整机等比缩放，避免内容被窗口截断
+// ---------- 沉浸模式 ----------
+let immersive = false;
+function setImmersive(on) {
+  immersive = !!on;
+  document.body.classList.toggle("immersive", immersive);
+  $("btnImmersive").textContent = immersive ? "⛶ 退出沉浸" : "⛶ 沉浸";
+  fitDevice();
+  toast(immersive ? "沉浸模式：屏幕铺满窗口，Esc 退出" : "已退出沉浸模式");
+}
+
 function fitDevice() {
+  if (immersive) {
+    // 等比铺满舞台（letterbox），画面不被拉伸；机身与按键由 CSS 隐藏
+    const wrap = $("deviceWrap");
+    const scr = document.querySelector(".screen");
+    const rotate = $("chkRotate").checked;
+    const aw = wrap.clientWidth, ah = wrap.clientHeight;
+    const dw = rotate ? currentDevice.h : currentDevice.w;
+    const dh = rotate ? currentDevice.w : currentDevice.h;
+    const scale = Math.min(aw / dw, ah / dh);
+    const w = Math.max(1, Math.floor(dw * scale)), h = Math.max(1, Math.floor(dh * scale));
+    scr.style.width = w + "px"; scr.style.height = h + "px";
+    $("deviceScaler").style.transform = "none";
+    return;
+  }
   const wrap = $("deviceWrap");
   const scaler = $("deviceScaler");
   const rotate = $("chkRotate").checked;
@@ -186,7 +210,8 @@ function loadIntoFrame() {
   if (!loadedPort) return;
   const d = currentDevice;
   const frame = $("appFrame");
-  frame.setAttribute("sandbox", "allow-scripts allow-forms allow-modals allow-popups allow-same-origin allow-downloads");
+  // 游戏需要指针锁定与全屏权限；allow-same-origin 保证 localStorage 数据管理可用
+  frame.setAttribute("sandbox", "allow-scripts allow-forms allow-modals allow-popups allow-same-origin allow-downloads allow-pointer-lock allow-presentation allow-orientation-lock");
   $("placeholder").classList.add("hidden");
   frame.src = `http://127.0.0.1:${loadedPort}/index.html?dev=${encodeURIComponent(d.id)}`;
   $("stState").textContent = "运行中";
@@ -261,6 +286,11 @@ async function loadApkViaDialog() {
 
 function initButtons() {
   $("btnPick").onclick = loadApkViaDialog;
+  $("btnImmersive").onclick = () => setImmersive(!immersive);
+  $("btnExitImmersive").onclick = () => setImmersive(false);
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && immersive) { e.preventDefault(); setImmersive(false); }
+  });
   $("btnReload").onclick = () => {
     if (!loadedInfo) return toast("还没加载 APK");
     toast("重新加载…");
@@ -544,6 +574,70 @@ window.sim.onNativeFrame((b64) => {
   // data: 则始终可用。主进程送来的是 base64 的 JPEG。
   img.src = "data:image/jpeg;base64," + b64;
 });
+
+// P4/P5 之后：游戏输入转发（原生模式）
+(function initGameInput() {
+  const img = $("nativeFrame");
+  if (!img) return;
+  let down = null;
+  let frame = null;   // 缓存画面像素尺寸，避免每个事件都 screencap
+
+  const toDevice = (ev) => {
+    const r = img.getBoundingClientRect();
+    if (!frame || !r.width || !r.height) return null;
+    // object-fit: contain 会有 letterbox，需按实际渲染区域换算
+    const ar = frame.w / frame.h, br = r.width / r.height;
+    let dw = r.width, dh = r.height, ox = 0, oy = 0;
+    if (ar > br) { dh = r.width / ar; oy = (r.height - dh) / 2; }
+    else { dw = r.height * ar; ox = (r.width - dw) / 2; }
+    const x = (ev.clientX - r.left - ox) / dw * frame.w;
+    const y = (ev.clientY - r.top - oy) / dh * frame.h;
+    if (x < 0 || y < 0 || x > frame.w || y > frame.h) return null;
+    return { x, y };
+  };
+
+  img.addEventListener("pointerdown", async (e) => {
+    if (runMode !== "native") return;
+    if (!frame) frame = await window.sim.nativeFrameSize();
+    const p = toDevice(e);
+    if (!p) return;
+    e.preventDefault();
+    img.setPointerCapture && img.setPointerCapture(e.pointerId);
+    down = { x: p.x, y: p.y, t: Date.now() };
+    window.sim.nativeInput("tap", p.x, p.y).catch(() => {});
+  });
+
+  img.addEventListener("pointerup", async (e) => {
+    if (runMode !== "native" || !down) return;
+    const start = down;
+    down = null;
+    const p = toDevice(e);
+    if (!p) return;
+    const dist = Math.hypot(p.x - start.x, p.y - start.y);
+    // 移动超过阈值视为滑动（tap 已在 down 时发出，这里补一次 swipe）
+    if (dist > 24) {
+      e.preventDefault();
+      window.sim.nativeInput("swipe", start.x, start.y, p.x, p.y).catch(() => {});
+    }
+  });
+
+  // 键盘按键映射：方向键/WASD/空格/回车/返回等常用游戏键
+  const KEYMAP = {
+    ArrowUp: 19, ArrowDown: 20, ArrowLeft: 21, ArrowRight: 22,
+    w: 19, W: 19, s: 20, S: 20, a: 21, A: 21, d: 22, D: 22,
+    " ": 62, Enter: 66, Escape: 4, Backspace: 67,
+    "1": 8, "2": 9, "3": 10, "4": 11, "5": 12, "6": 13,
+  };
+  window.addEventListener("keydown", (e) => {
+    if (runMode !== "native" || !immersive) return;
+    const code = KEYMAP[e.key];
+    if (code === undefined) return;
+    // Esc 在沉浸模式优先用于退出
+    if (e.key === "Escape") return;
+    e.preventDefault();
+    window.sim.nativeInput("key", code).catch(() => {});
+  });
+})();
 
 // P4：通知横幅（3 秒后自动收起）
 let notifBannerTimer = null;

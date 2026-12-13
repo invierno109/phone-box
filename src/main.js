@@ -476,6 +476,19 @@ ipcMain.handle("native-perf", async () => ({
 
 ipcMain.handle("native-slim", async () => native.slimAvd());
 
+// 游戏输入转发：点击 / 滑动 / 按键 → adb input（节流防抖）
+let lastInputAt = 0;
+ipcMain.handle("native-input", async (_evt, kind, a, b, c, d) => {
+  const now = Date.now();
+  // 按键不节流（游戏需要连击）；指针类限制 40ms
+  if ((kind === "tap" || kind === "swipe") && now - lastInputAt < 40) return { ok: true, skipped: true };
+  lastInputAt = now;
+  try { return native.sendInput(kind, a, b, c, d); }
+  catch (e) { return { ok: false, msg: e.message }; }
+});
+
+ipcMain.handle("native-frame-size", async () => native.frameSize());
+
 // P5：镜像一键安装 / 删除（通过 SDK 命令行，非阻塞返回启动结果）
 ipcMain.handle("native-install-sdk", async () => {
   const p = native.PATHS;

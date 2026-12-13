@@ -42,6 +42,8 @@ contextBridge.exposeInMainWorld("sim", {
   nativeApplyProfile: (w, h, d) => ipcRenderer.invoke("native-apply-profile", w, h, d),
   nativePerf: () => ipcRenderer.invoke("native-perf"),
   nativeSlim: () => ipcRenderer.invoke("native-slim"),
+  nativeInput: (kind, a, b, c, d) => ipcRenderer.invoke("native-input", kind, a, b, c, d),
+  nativeFrameSize: () => ipcRenderer.invoke("native-frame-size"),
   nativeInstallSdk: () => ipcRenderer.invoke("native-install-sdk"),
   nativeRemoveImage: () => ipcRenderer.invoke("native-remove-image"),
   // Electron 32+ 移除了 File.path，需通过 webUtils 取真实路径

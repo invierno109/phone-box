@@ -38,6 +38,15 @@ check("截图录屏：CDP screencast + MediaRecorder", /record-start/.test(main)
 check("自定义设备：持久化", /DEVICES_KEY/.test(renderer) && /custom_/.test(renderer) && /saveCustomDevices/.test(renderer));
 check("局域网投屏：MJPEG", /multipart\/x-mixed-replace/.test(main) && /0\.0\.0\.0/.test(main) && /lan-start/.test(main));
 
+console.log("\n=== 沉浸模式 + 游戏输入 ===");
+check("沉浸模式：UI 开关", /btnImmersive/.test(html) && /btnExitImmersive/.test(html));
+check("沉浸模式：CSS 隐藏机身按键", /body\.immersive \.side-keys/.test(css) && /body\.immersive \.navbar/.test(css));
+check("沉浸模式：JS 切换 + Esc", /function setImmersive/.test(renderer) && /e\.key === "Escape"/.test(renderer));
+check("游戏输入：坐标映射", /function toDevice|const toDevice/.test(renderer) && /nativeFrameSize/.test(renderer));
+check("游戏输入：tap/swipe/key", /nativeInput\("tap"/.test(renderer) && /nativeInput\("swipe"/.test(renderer) && /KEYMAP/.test(renderer));
+check("游戏输入：主进程 adb input", /sendInput/.test(main) && /input.*tap|"tap"/.test(main));
+check("游戏：iframe 允许指针锁定", /allow-pointer-lock/.test(renderer));
+
 console.log("\n=== 品牌合规 ===");
 const all = [main, preload, renderer, html, css].join("\n");
 // 品牌黑名单按字符拼接构造：这些词本身不该出现在仓库的任何文本里，

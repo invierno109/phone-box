@@ -170,6 +170,39 @@ button.ghost:hover { border-color: var(--brand-2); color: var(--fg); background:
 }
 .device-scaler { transform-origin: center center; transition: transform .2s ease; }
 
+/* ── 沉浸模式：屏幕铺满舞台，隐藏机身/状态栏/导航条/侧键 ── */
+body.immersive .app > .panel { display: none; }
+body.immersive .stage-bar { padding: 6px 12px; }
+body.immersive .device-wrap { padding: 0; overflow: hidden; }
+body.immersive .device-scaler {
+  position: absolute; inset: 0; transform: none !important;
+  display: flex; align-items: center; justify-content: center;
+}
+body.immersive .device { padding: 0; border: none; border-radius: 0; box-shadow: none; background: #000; }
+body.immersive .side-keys,
+body.immersive .statusbar,
+body.immersive .navbar { display: none !important; }
+body.immersive .screen {
+  border-radius: 0 !important;
+  width: 100% !important; height: 100% !important;
+  /* 保持应用画面比例，铺不满处留黑边，避免游戏画面被拉伸 */
+  max-width: 100%; max-height: 100%;
+}
+body.immersive .device.rotate .screen { width: 100% !important; height: 100% !important; }
+body.immersive .immersive-exit { display: flex; }
+.immersive-exit {
+  display: none; position: fixed; right: 12px; top: 46px; z-index: 999;
+  background: rgba(0,0,0,.6); color: #fff; border: 1px solid #ffffff30;
+  border-radius: 6px; padding: 5px 10px; font-size: 12px; cursor: pointer;
+}
+.immersive-exit:hover { background: rgba(0,0,0,.82); }
+.stage-btn {
+  background: var(--panel-2); border: 1px solid var(--border); color: var(--fg-2);
+  border-radius: 5px; padding: 4px 10px; font-size: 11.5px; cursor: pointer;
+}
+.stage-btn:hover { border-color: var(--brand-2); color: var(--brand); }
+body.immersive .stage-btn { border-color: var(--brand); color: var(--brand); }
+
 /* ── 手机机身 ── */
 .device {
   position: relative; background: #05070a; padding: 13px;
