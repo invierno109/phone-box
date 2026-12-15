@@ -67,8 +67,20 @@ check("通用服务支持任意 root", /ctx\.root/.test(main) && /entryHtml/.tes
 check("平台与边界标注", /iPlatform/.test(renderer) && /仅能静态查看/.test(renderer));
 check("Web 资源探测模块", /detectIpaWeb/.test(read("src/packages.js")) && /detectHapWeb/.test(read("src/packages.js")));
 
-console.log("\n=== 品牌合规 ===");
 const all = [main, preload, renderer, html, css].join("\n");
+
+console.log("\n=== iOS 模式（解耦）+ 改名 ===");
+check("iOS 运行时模块存在", /probeRuntime/.test(read("src/ios-runtime.js")));
+check("iOS IPC 齐全", ["ios-probe","ios-start","ios-stop","ios-screenshot","ios-input","ios-frame-size"]
+  .every(x => main.includes(x)));
+check("iOS 面板 UI", ["iosPanel","btnIosStart","btnIosPick","btnIosInstall","btnIosDocs"]
+  .every(x => html.includes(x)));
+check("第三模式按钮", /data-mode="ios"/.test(html));
+check("解耦声明（固件不入库）", /不含 iOS 固件/.test(html) && /外部运行时/.test(renderer));
+check("已改名手机盒子", /手机盒子/.test(html) && /手机盒子/.test(read("package.json")));
+check("无旧名残留（源码）", !/安卓盒子|AndroidBox/.test(all));
+
+console.log("\n=== 品牌合规 ===");
 // 品牌黑名单按字符拼接构造：这些词本身不该出现在仓库的任何文本里，
 // 但测试又需要检测它们 —— 用拼接方式兼顾两者。
 const BANNED = [

@@ -5,7 +5,7 @@
 
 ## 1. 背景与目标
 
-AndroidBox 当前版本是 **WebView 预览模式**：解析 APK 中的 `assets/public`，用本地 HTTP 服务托管，
+PhoneBox 当前版本是 **WebView 预览模式**：解析 APK 中的 `assets/public`，用本地 HTTP 服务托管，
 再交给与安卓 WebView 同源的 Chromium 内核渲染。
 
 这带来两个先天限制：
@@ -15,17 +15,17 @@ AndroidBox 当前版本是 **WebView 预览模式**：解析 APK 中的 `assets/
 | 不执行原生代码 | 纯原生 App、原生渲染的游戏打开后是空白页 |
 | 不是完整 Android 系统 | 没有 Dalvik/ART、没有系统服务、没有通知机制 |
 
-**目标**：让 AndroidBox 在保留「轻量、零系统镜像、秒开」特性的同时，**增加一种可运行任意原生 APK 的模式**。
+**目标**：让 PhoneBox 在保留「轻量、零系统镜像、秒开」特性的同时，**增加一种可运行任意原生 APK 的模式**。
 
 ### 非目标
 
 - ❌ 不做传感器支持（陀螺仪、加速度计、GPS 等）——明确排除
 - ❌ 不做 Google Play 商店与账号体系
-- ❌ 不追求替代商业安卓模拟器的完整度
+- ❌ 不追求替代商业手机模拟器的完整度
 
 ## 2. 两条模式的设计取舍
 
-AndroidBox 将长期保持 **双模式** 架构，而不是把简单场景复杂化：
+PhoneBox 将长期保持 **双模式** 架构，而不是把简单场景复杂化：
 
 ### 模式 A：WebView 预览（当前已有，默认）
 
@@ -47,7 +47,7 @@ AndroidBox 将长期保持 **双模式** 架构，而不是把简单场景复杂
 
 ```
 ┌────────────────────────────────────────────────────────┐
-│  AndroidBox (Electron)                                  │
+│  PhoneBox (Electron)                                  │
 │                                                        │
 │  设备外壳 UI ── 模式切换 ──┬── WebView 预览模式（现有）  │
 │                            │      assets/public → HTTP  │
@@ -63,7 +63,7 @@ AndroidBox 将长期保持 **双模式** 架构，而不是把简单场景复杂
 
 自研一个能执行 DEX、跑 ART、提供系统服务的运行时，等于重写 Android —— 不可行。
 因此原生模式直接复用 **Google 官方 Android Emulator**（Apache-2.0 开源），
-AndroidBox 负责：镜像管理与版本选择、AVD 生命周期编排、窗口内嵌显示、APK 安装与启动。
+PhoneBox 负责：镜像管理与版本选择、AVD 生命周期编排、窗口内嵌显示、APK 安装与启动。
 
 官方 Emulator 提供 qemu 虚拟化 + 完整 Android 系统镜像，天然具备：
 - ✅ Dalvik/ART 运行时（任意 dex 可执行）
@@ -89,7 +89,7 @@ AndroidBox 负责：镜像管理与版本选择、AVD 生命周期编排、窗�
 ### 系统镜像瘦身（呼应「不做传感器」）
 
 选择 `google_apis`（而非 `google_apis_playstore`）镜像可省去 Play 商店组件；
-AndroidBox 亦可在创建 AVD 时通过 `hw.sensors.*` 配置项关闭陀螺仪 / 加速度计相关硬件定义，
+PhoneBox 亦可在创建 AVD 时通过 `hw.sensors.*` 配置项关闭陀螺仪 / 加速度计相关硬件定义，
 进一步减小镜像与内存占用。
 
 ## 5. 硬件前提：VT-x 必须开启
@@ -98,7 +98,7 @@ AndroidBox 亦可在创建 AVD 时通过 `hw.sensors.*` 配置项关闭陀螺仪
 
 ### 检测方式
 
-AndroidBox 在启动时检测（Windows 上可通过 `systeminfo` 的 `Virtualization` 字段，
+PhoneBox 在启动时检测（Windows 上可通过 `systeminfo` 的 `Virtualization` 字段，
 或直接调用 `emulator -accel-check`），并在原生模式不可用时明确提示：
 
 ```
@@ -122,16 +122,16 @@ AndroidBox 在启动时检测（Windows 上可通过 `systeminfo` 的 `Virtualiz
 ### 6.1 镜像与 AVD 管理
 
 - 首次使用：调用 `sdkmanager` 下载 emulator 与 system image（约 2GB）
-- 创建 AVD：`avdmanager create avd -n androidbox -k <package> -d <device>`
-- 目录约定：`%USERPROFILE%\.androidbox\avd\`，与用户其他 AVD 隔离
+- 创建 AVD：`avdmanager create avd -n phonebox -k <package> -d <device>`
+- 目录约定：`%USERPROFILE%\.phonebox\avd\`，与用户其他 AVD 隔离
 - 支持多镜像版本（Android 13 / 14 / 15），用户可选目标系统版本
 
 ### 6.2 窗口内嵌
 
-官方 Emulator 默认独立窗口。原生模式需要把它嵌进 AndroidBox 的设备外壳：
+官方 Emulator 默认独立窗口。原生模式需要把它嵌进 PhoneBox 的设备外壳：
 
 ```
-emulator -avd androidbox -no-window -gpu swiftshader_indirect -no-audio -no-boot-anim
+emulator -avd phonebox -no-window -gpu swiftshader_indirect -no-audio -no-boot-anim
 ```
 配合 Emulator 的 gRPC / 屏幕流接口取帧，或使用 `-qt-hide-window` + 窗口句柄重父化（Windows 层面）。
 
@@ -144,13 +144,13 @@ emulator -avd androidbox -no-window -gpu swiftshader_indirect -no-audio -no-boot
 adb install -r <apk>          # 复用 SDK platform-tools
 adb shell am start -n <pkg>/<activity>
 ```
-AndroidBox 已有自研的 APK 解析器（`src/apk.js`），可直接复用它解析出的包名与
+PhoneBox 已有自研的 APK 解析器（`src/apk.js`），可直接复用它解析出的包名与
 启动 Activity 信息，省去额外解析。
 
 ### 6.4 通知与系统服务
 
 原生模式下通知由真实 Android 系统提供，Emulator 窗口内可见通知栏与 Toast。
-AndroidBox 侧可提供「把模拟器内的通知转发到 Windows 通知中心」的增强功能（可选）。
+PhoneBox 侧可提供「把模拟器内的通知转发到 Windows 通知中心」的增强功能（可选）。
 
 ### 6.5 状态与错误处理
 
@@ -177,7 +177,7 @@ AndroidBox 侧可提供「把模拟器内的通知转发到 Windows 通知中心
   走 Windows Hypervisor Platform，**不需要改 BIOS**（此前"必须刷 BIOS"的判断是误判，
   原因是 Hyper-V 接管后 WMI 的 `VirtualizationFirmwareEnabled` 会失真）
 - **系统镜像**：`system-images;android-34;google_apis;x86_64`（约 4.2GB）+ emulator（约 1.1GB）
-- **AVD**：`androidbox`（pixel_6 设备模板）
+- **AVD**：`phonebox`（pixel_6 设备模板）
 - **实际运行**：示例 APK 经 `adb install` + `monkey` 启动，
   在真实 Android 14 系统里运行，画面实时显示在设备外壳中
 - **测试**：`test/native.test.js` 22/22 PASS；端到端 e2e 25/25 PASS（网页模式未受影响）
@@ -224,7 +224,7 @@ AndroidBox 侧可提供「把模拟器内的通知转发到 Windows 通知中心
 
 ### P1 的最小可用形态
 
-即便镜像尚未下载，AndroidBox 也应能：
+即便镜像尚未下载，PhoneBox 也应能：
 
 1. 检测并展示 VT-x 状态
 2. 对纯原生 APK 给出「当前为 WebView 模式，此 APK 含原生代码无法运行；原生模式尚未启用」的**明确说明**，
@@ -245,7 +245,7 @@ AndroidBox 侧可提供「把模拟器内的通知转发到 Windows 通知中心
 
 - Android Emulator 与 Android System Image：Apache-2.0 / Google 官方条款
 - 系统镜像包含 AOSP 开源组件与部分 Google 专有服务（仅 `google_apis` 变体）
-- AndroidBox 自身保持 MIT 许可；镜像不在仓库内分发，由用户本地下载
+- PhoneBox 自身保持 MIT 许可；镜像不在仓库内分发，由用户本地下载
 
 ## 10. 讨论与贡献
 

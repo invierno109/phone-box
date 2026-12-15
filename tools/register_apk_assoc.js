@@ -1,5 +1,5 @@
 "use strict";
-// 注册/卸载 .apk 的 Windows 文件关联（让「安卓盒子」出现在「打开方式」菜单）
+// 注册/卸载 .apk 的 Windows 文件关联（让「手机盒子」出现在「打开方式」菜单）
 // 用法:
 //   node tools/register_apk_assoc.js install [安装目录]
 //   node tools/register_apk_assoc.js uninstall
@@ -10,11 +10,11 @@ const path = require("path");
 const { execFileSync } = require("child_process");
 
 const ROOT = path.join(__dirname, "..");
-const INSTALL_DIR = path.resolve(process.argv[3] || path.join(ROOT, "AndroidBox"));
-const EXE = path.join(INSTALL_DIR, "安卓盒子.exe");
+const INSTALL_DIR = path.resolve(process.argv[3] || path.join(ROOT, "PhoneBox"));
+const EXE = path.join(INSTALL_DIR, "手机盒子.exe");
 const APP_DIR = path.join(INSTALL_DIR, "resources", "app");
 const ICON = path.join(INSTALL_DIR, "resources", "app", "assets", "icon.ico");
-const PROGID = "AndroidBox.Apk";
+const PROGID = "PhoneBox.Apk";
 const MODE = process.argv[2] || "install";
 
 const KEY = {
@@ -53,7 +53,7 @@ function uninstall() {
 function install() {
   if (!fs.existsSync(EXE)) {
     console.error(`找不到 ${EXE}`);
-    console.error("请先运行：node tools/build_androidbox_dir.js");
+    console.error("请先运行：node tools/build_phonebox_dir.js");
     process.exit(2);
   }
   console.log("==> 注册 .apk 的「打开方式」关联");
@@ -68,14 +68,14 @@ function install() {
   console.log("    已加入 .apk\\OpenWithProgids（出现在「打开方式」菜单）");
 
   // 3) ProgID 定义（显示名 + 图标）
-  reg(["add", KEY.prog, "/ve", "/t", "REG_SZ", "/d", "安卓盒子 AndroidBox", "/f"]);
-  reg(["add", KEY.prog, "/v", "FriendlyTypeName", "/t", "REG_SZ", "/d", "安卓盒子 AndroidBox", "/f"]);
-  reg(["add", KEY.prog, "/v", "AppUserModelId", "/t", "REG_SZ", "/d", "AndroidBox.App", "/f"]);
+  reg(["add", KEY.prog, "/ve", "/t", "REG_SZ", "/d", "手机盒子 PhoneBox", "/f"]);
+  reg(["add", KEY.prog, "/v", "FriendlyTypeName", "/t", "REG_SZ", "/d", "手机盒子 PhoneBox", "/f"]);
+  reg(["add", KEY.prog, "/v", "AppUserModelId", "/t", "REG_SZ", "/d", "PhoneBox.App", "/f"]);
   if (fs.existsSync(ICON)) {
     reg(["add", KEY.progIcon, "/ve", "/t", "REG_SZ", "/d", `${ICON},0`, "/f"]);
     console.log("    图标:", ICON);
   }
-  console.log("    显示名: 安卓盒子 AndroidBox");
+  console.log("    显示名: 手机盒子 PhoneBox");
 
   // 4) 打开命令：第一个位置参数是 app 目录（Electron 约定），第二个是 APK 路径
   const cmd = `"${EXE}" "${APP_DIR}" "%1"`;
@@ -87,7 +87,7 @@ function install() {
     execFileSync("ie4uinit.exe", ["-show"], { stdio: "ignore" });
   } catch {}
 
-  console.log("\n[完成] 现在右键任意 .apk 文件 →「打开方式」→ 应能看到「安卓盒子 AndroidBox」");
+  console.log("\n[完成] 现在右键任意 .apk 文件 →「打开方式」→ 应能看到「手机盒子 PhoneBox」");
   console.log("提示：首次可能需要点「选择其他应用」在列表中查找，或用下面的命令直接验证：");
   console.log(`  reg query "${KEY.extOpenWith}"`);
 }

@@ -1,7 +1,7 @@
 {
-  "name": "android-box",
+  "name": "phone-box",
   "version": "1.0.0",
-  "description": "自研安卓模拟器 · 直接在电脑上运行 APK 内的 WebView 应用",
+  "description": "自研手机模拟器 · 直接在电脑上运行 APK 内的 WebView 应用",
   "main": "src/main.js",
   "author": "rmf",
   "license": "MIT",
@@ -22,7 +22,7 @@
   },
   "build": {
     "appId": "com.rmf.simulator",
-    "productName": "安卓盒子",
+    "productName": "手机盒子",
     "directories": {
       "output": "dist"
     },
@@ -41,7 +41,7 @@
       ]
     },
     "portable": {
-      "artifactName": "安卓模拟器-portable-${version}.exe"
+      "artifactName": "手机模拟器-portable-${version}.exe"
     }
   }
 }

@@ -16,7 +16,7 @@
 - **6 款设备预设**：Pixel 7、Galaxy S24、小米 14、一加 12、折叠屏、10.1" 平板，
   各自带真实分辨率与像素密度。
 - **交互**：拖拽 `.apk` 打开、命令行直接指定 APK 路径、重载应用、清空应用本地数据。
-- **品牌化**：安卓盒子 AndroidBox 品牌标识、矢量图标（`assets/icon.svg` + PNG）、深色主题。
+- **品牌化**：手机盒子 PhoneBox 品牌标识、矢量图标（`assets/icon.svg` + PNG）、深色主题。
 
 ### 测试
 - `test/apk.test.js`：APK 解析器单元测试（10 条断言）。
@@ -29,9 +29,11 @@
 
 ## [Unreleased] — 规划中
 
+### 变更
+- **品牌改名**：安卓盒子 / AndroidBox → 手机盒子 / PhoneBox（同时支持 Android、iOS、HarmonyOS 三平台）。
+  localStorage 键与 AVD 名随之迁移，旧数据自动搬运、旧 AVD 环境无需重建。
+
 ### 规划
-- **原生模式（Native Mode）**：让 AndroidBox 可运行任意原生 APK，具备真实的 Dalvik/ART、
-  系统服务与通知机制。复用官方 Android Emulator，用户本地下载系统镜像，不进仓库分发。
-  前提为 BIOS 开启 CPU 虚拟化（VT-x）；明确**不做传感器**。
-  完整方案见 [docs/native-mode-plan.md](docs/native-mode-plan.md)，实施分 P1~P5 阶段渐进交付。
-- 上述能力**尚未实现**，当前版本仅提供 WebView 预览模式。
+- **iOS 模式**：解耦接入外部 vphone-windows 运行时（盒子不打包 13.5 GB iOS 固件），
+  探测用户本地安装、CLI 转发输入、轮询截图。完整探测模块见 `src/ios-runtime.js`。
+- **HarmonyOS**：支持打开 HAP 包内 WebView 静态资源预览（纯原生包仅静态查看）。

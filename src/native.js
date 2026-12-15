@@ -1,6 +1,6 @@
 "use strict";
 /**
- * 原生模式（Native Mode）—— 让安卓盒子运行任意原生 APK
+ * 原生模式（Native Mode）—— 让手机盒子运行任意原生 APK
  *
  * 原理：复用 Google 官方 Android Emulator（Apache-2.0），提供完整的
  *      Dalvik/ART、系统服务与通知机制；本模块负责：
@@ -43,7 +43,18 @@ const PATHS = SDK ? {
   systemImage: path.join(SDK, "system-images", "android-34", "google_apis", "x86_64"),
 } : null;
 
-const AVD_NAME = "androidbox";
+const AVD_NAME = "phonebox";
+// 兼容旧品牌时期创建的 AVD：优先用新名，没有则回退旧名，避免用户重下环境
+const AVD_LEGACY_NAMES = ["androidbox"];
+
+function resolveAvdName() {
+  const avdHome = path.join(os.homedir(), ".android", "avd");
+  if (fs.existsSync(path.join(avdHome, AVD_NAME + ".avd"))) return AVD_NAME;
+  for (const legacy of AVD_LEGACY_NAMES) {
+    if (fs.existsSync(path.join(avdHome, legacy + ".avd"))) return legacy;
+  }
+  return AVD_NAME;
+}
 const SYSTEM_IMAGE_PKG = "system-images;android-34;google_apis;x86_64";
 const ANDROID_JAVA_HOME = process.env.JAVA_HOME || "E:\\Java\\jdk-21";
 
@@ -111,8 +122,9 @@ function detectComponents() {
 function detectAvd() {
   // 优先看目录（avdmanager 会等待输入，不可靠）
   const avdHome = path.join(os.homedir(), ".android", "avd");
-  const dir = path.join(avdHome, AVD_NAME + ".avd");
-  if (fs.existsSync(dir)) return { exists: true, name: AVD_NAME, path: dir };
+  const name = resolveAvdName();
+  const dir = path.join(avdHome, name + ".avd");
+  if (fs.existsSync(dir)) return { exists: true, name, path: dir };
   if (!PATHS || !fs.existsSync(PATHS.avdmanager)) return { exists: false };
   const out = run(PATHS.avdmanager, ["list", "avd"], { timeout: 30000 });
   const m = /Name:\s*([^\r\n]+)/.exec(out);
@@ -171,7 +183,7 @@ function startEmulator() {
   if (isEmulatorRunning()) return { ok: true, msg: "emulator 已在运行", serial: emulatorSerial() };
 
   const args = [
-    "-avd", AVD_NAME,
+    "-avd", resolveAvdName(),
     "-no-window",            // 不自己开窗口（我们用 HWND 模式时去掉）
     "-no-audio",
     "-no-boot-anim",
@@ -227,7 +239,7 @@ async function installAndLaunch(apkPath) {
   };
 }
 
-/** 从 APK 里读包名（复用安卓盒子的解析器） */
+/** 从 APK 里读包名（复用手机盒子的解析器） */
 async function readPackageName(apkPath) {
   try {
     const { inspectApk } = require("./apk");
@@ -318,7 +330,7 @@ function applyDeviceProfile(w, h, density) {
  *  只改 config.ini 里的硬件定义，不动系统镜像本身；重启 emulator 后生效。
  *  返回实际改动项，便于界面展示。 */
 function slimAvd() {
-  const dir = path.join(os.homedir(), ".android", "avd", AVD_NAME + ".avd");
+  const dir = path.join(os.homedir(), ".android", "avd", resolveAvdName() + ".avd");
   const cfg = path.join(dir, "config.ini");
   if (!fs.existsSync(cfg)) return { ok: false, msg: "找不到 AVD 配置文件", changed: [] };
   const SENSOR_OFF = [
@@ -351,7 +363,7 @@ function slimAvd() {
 
 /** 读取瘦身状态（界面显示「传感器已关闭 N 项」） */
 function slimStatus() {
-  const dir = path.join(os.homedir(), ".android", "avd", AVD_NAME + ".avd");
+  const dir = path.join(os.homedir(), ".android", "avd", resolveAvdName() + ".avd");
   const cfg = path.join(dir, "config.ini");
   if (!fs.existsSync(cfg)) return { exists: false, off: 0, on: 0 };
   const text = fs.readFileSync(cfg, "utf8");

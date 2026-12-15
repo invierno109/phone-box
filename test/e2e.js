@@ -61,8 +61,8 @@ class CDP {
     devCards: document.querySelectorAll('.dev-card').length,
     activeCard: document.querySelector('.dev-card.active .dc-name')?.textContent,
   }))()`);
-  check("品牌名为 安卓盒子", panel.brand === "安卓盒子", panel.brand);
-  check("副标题含 AndroidBox 与版本号", /AndroidBox/.test(panel.sub || "") && /v1\.0\.0/.test(panel.sub || ""), panel.sub);
+  check("品牌名为 手机盒子", panel.brand === "手机盒子", panel.brand);
+  check("副标题含 PhoneBox 与版本号", /PhoneBox/.test(panel.sub || "") && /v1\.0\.0/.test(panel.sub || ""), panel.sub);
   check("有一句话定位标语", (panel.tagline || "").length > 8, panel.tagline);
   check("设备卡片 6 张", panel.devCards === 6, String(panel.devCards));
   check("默认选中首个设备 Pixel 7", panel.activeCard === "Pixel 7", panel.activeCard);

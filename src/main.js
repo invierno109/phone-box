@@ -1,14 +1,17 @@
 "use strict";
-// 安卓模拟器（自研）· 主进程
+// 手机模拟器（自研）· 主进程
 // 原理：APK 本质是 zip，里面 assets/public 就是 WebView 应用的全部内容。
 // 本程序起一个本地 HTTP 服务托管这些资源，再用 Chromium（同手机 WebView 同源内核）渲染，
-// 外层套一个安卓手机外壳（状态栏/导航条/机身）。因此无需任何第三方安卓模拟器。
+// 外层套一个安卓手机外壳（状态栏/导航条/机身）。因此无需任何第三方手机模拟器。
 const { app, BrowserWindow, ipcMain, dialog, shell, nativeImage, Notification } = require("electron");
 const path = require("path");
 const fs = require("fs");
 const http = require("http");
+const os = require("os");
 const { openApk } = require("./apk");
 const { inspectPackage, detectKind } = require("./packages");
+const { spawn } = require("child_process");
+const ios = require("./ios-runtime");
 
 const MIME = {
   ".html": "text/html; charset=utf-8",
@@ -86,14 +89,14 @@ let lanWin = null;
 function lanHtml() {
   return `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>投屏 · 安卓盒子</title>
+<title>投屏 · 手机盒子</title>
 <style>
 body{margin:0;background:#111;color:#eee;font:14px system-ui;display:flex;flex-direction:column;align-items:center;min-height:100vh}
 img{width:100vw;height:100vh;object-fit:contain;display:block}
 #bar{position:fixed;bottom:0;left:0;right:0;background:rgba(0,0,0,.65);padding:6px 10px;font-size:12px;text-align:center}
 </style></head><body>
 <img src="/stream" alt="投屏画面">
-<div id="bar">安卓盒子 · 实时投屏 · 只读</div>
+<div id="bar">手机盒子 · 实时投屏 · 只读</div>
 </body></html>`;
 }
 
@@ -234,8 +237,8 @@ ipcMain.handle("session-list", async () =>
 ipcMain.handle("session-activate", async (_e, id) => activateSession(id));
 ipcMain.handle("session-close", async (_e, id) => closeSession(id));
 
-const APP_NAME = "安卓盒子";
-const APP_ID = "AndroidBox";
+const APP_NAME = "手机盒子";
+const APP_ID = "PhoneBox";
 const APP_VERSION = "1.0.0";
 
 function createWindow() {
@@ -262,7 +265,7 @@ app.whenReady().then(async () => {
     // 打开 APK 的三种来源（按优先级）：
     //   1. 环境变量 ANDROIDBOX_APK —— 供脚本/文件关联调用
     //   2. 命令行参数（开发版：electron . path/to/app.apk；
-    //      产品版：安卓盒子.exe <app目录> path/to/app.apk）
+    //      产品版：手机盒子.exe <app目录> path/to/app.apk）
     //   3. 无参数（用户手动选择）
     const envApk = process.env.ANDROIDBOX_APK;
     const arg = (envApk && fs.existsSync(envApk) ? envApk : null)
@@ -320,7 +323,7 @@ ipcMain.handle("save-screenshot", async (evt, dataUrl) => {
   const win = BrowserWindow.fromWebContents(evt.sender);
   const res = await dialog.showSaveDialog(win, {
     title: "保存截图",
-    defaultPath: "androidbox-shot.png",
+    defaultPath: "phonebox-shot.png",
     filters: [{ name: "PNG 图片", extensions: ["png"] }],
   });
   if (res.canceled || !res.filePath) return { ok: false };
@@ -376,7 +379,7 @@ ipcMain.handle("save-recording", async (evt, frames) => {
   const win = BrowserWindow.fromWebContents(evt.sender);
   const res = await dialog.showSaveDialog(win, {
     title: "保存录屏",
-    defaultPath: "androidbox-recording.webm",
+    defaultPath: "phonebox-recording.webm",
     filters: [{ name: "WebM 视频", extensions: ["webm"] }],
   });
   if (res.canceled || !res.filePath) return { ok: false };
@@ -394,7 +397,7 @@ ipcMain.handle("save-snapshot", async (evt, data) => {
   const win = BrowserWindow.fromWebContents(evt.sender);
   const res = await dialog.showSaveDialog(win, {
     title: "导出应用数据快照",
-    defaultPath: "androidbox-snapshot.json",
+    defaultPath: "phonebox-snapshot.json",
     filters: [{ name: "JSON 快照", extensions: ["json"] }],
   });
   if (res.canceled || !res.filePath) return { ok: false };
@@ -499,6 +502,92 @@ ipcMain.handle("native-input", async (_evt, kind, a, b, c, d) => {
 });
 
 ipcMain.handle("native-frame-size", async () => native.frameSize());
+
+// ═══════════════════════════════════════════════════════════
+// iOS 运行时（解耦）：盒子不含固件，只探测 + 调用外部运行时
+// ═══════════════════════════════════════════════════════════
+function runCmd(cmd, args, timeout) {
+  return new Promise((resolve) => {
+    try {
+      const p = spawn(cmd.file, cmd.args, { windowsHide: true, timeout: timeout || 20000 });
+      let out = "", err = "";
+      p.stdout && p.stdout.on("data", d => out += d.toString());
+      p.stderr && p.stderr.on("data", d => err += d.toString());
+      p.on("error", e => resolve({ ok: false, msg: e.message }));
+      p.on("close", code => resolve({ ok: code === 0, out: out.trim(), err: err.trim() }));
+    } catch (e) { resolve({ ok: false, msg: e.message }); }
+  });
+}
+
+ipcMain.handle("ios-probe", async () => ios.probeRuntime());
+
+ipcMain.handle("ios-open-install", async () => {
+  await shell.openExternal(ios.INSTALL_URL);
+  return { ok: true };
+});
+
+ipcMain.handle("ios-open-docs", async () => {
+  await shell.openExternal(ios.DOCS_URL);
+  return { ok: true };
+});
+
+ipcMain.handle("ios-pick-phone", async () => {
+  const win = BrowserWindow.getAllWindows()[0];
+  const res = await dialog.showOpenDialog(win, {
+    title: "选择 iOS 固件目录（含 Disk.img 的 phone folder）",
+    properties: ["openDirectory"],
+  });
+  if (res.canceled || !res.filePaths.length) return { ok: false };
+  const dir = res.filePaths[0];
+  if (!ios.isPhoneFolder(dir)) return { ok: false, msg: "该目录里没有 Disk.img，不是有效的固件目录" };
+  // 记入环境，下次启动自动使用
+  process.env.RUNTIME_IOS_PHONE = dir;
+  return { ok: true, phone: dir };
+});
+
+let iosRunning = false;
+ipcMain.handle("ios-start", async () => {
+  const p = ios.probeRuntime();
+  if (!p.found || !p.phoneReady) return { ok: false, msg: p.missing.join("；") };
+  if (iosRunning) return { ok: true, msg: "已在运行" };
+  const r = await runCmd(ios.launchCommand(p.root, p.phone), 30000);
+  iosRunning = r.ok || iosRunning;
+  return { ok: r.ok, msg: r.ok ? "iOS 虚拟机已启动（首次可能需十几分钟）" : (r.err || r.msg || "启动失败") };
+});
+
+ipcMain.handle("ios-stop", async () => {
+  const p = ios.probeRuntime();
+  if (!p.found) return { ok: false, msg: "运行时未安装" };
+  const r = await runCmd(ios.stopCommand(p.root), 30000);
+  iosRunning = false;
+  return { ok: r.ok, msg: r.ok ? "已停止" : (r.err || r.msg || "停止失败") };
+});
+
+ipcMain.handle("ios-status", async () => ({ running: iosRunning }));
+
+// 截图回传：调用外部 ctl -Screenshot 生成 jpg，读回 base64
+ipcMain.handle("ios-screenshot", async () => {
+  const p = ios.probeRuntime();
+  if (!p.found || !p.controller) return null;
+  const out = path.join(os.tmpdir(), "phonebox-ios-shot.jpg");
+  try { if (fs.existsSync(out)) fs.unlinkSync(out); } catch {}
+  const r = await runCmd(ios.screenshotCommand(p.root, out), 20000);
+  if (!r.ok || !fs.existsSync(out)) return null;
+  try {
+    const buf = fs.readFileSync(out);
+    return "data:image/jpeg;base64," + buf.toString("base64");
+  } catch { return null; }
+});
+
+// 输入转发：通过 ctl -Rpc 调用外部方法（方法名由外部运行时决定）
+ipcMain.handle("ios-input", async (_e, method, params) => {
+  const p = ios.probeRuntime();
+  if (!p.found || !p.controller) return { ok: false, msg: "运行时未就绪" };
+  const r = await runCmd(ios.rpcCommand(p.root, method, params), 15000);
+  return { ok: r.ok, out: r.out, err: r.err || r.msg };
+});
+
+ipcMain.handle("ios-frame-size", async () => ({ w: 1170, h: 2532 }));
 
 // P5：镜像一键安装 / 删除（通过 SDK 命令行，非阻塞返回启动结果）
 ipcMain.handle("native-install-sdk", async () => {

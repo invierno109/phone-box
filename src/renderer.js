@@ -1,6 +1,6 @@
 "use strict";
-// 安卓盒子 AndroidBox · 渲染进程
-const APP_NAME = "安卓盒子";
+// 手机盒子 PhoneBox · 渲染进程
+const APP_NAME = "手机盒子";
 const APP_VERSION = "1.0.0";
 
 const BUILTIN = [
@@ -12,7 +12,12 @@ const BUILTIN = [
   { id: "tablet", name: "平板 10.1\"", w: 800, h: 1280, dpr: 2, ua: "SM-X200" },
 ];
 
-const DEVICES_KEY = "androidbox-custom-devices-v1";
+const DEVICES_KEY = "phonebox-custom-devices-v1";
+function migrateKey(oldKey, newKey) {
+  try { if (!localStorage.getItem(newKey) && localStorage.getItem(oldKey)) localStorage.setItem(newKey, localStorage.getItem(oldKey)); } catch {}
+}
+// 品牌迁移：新键不存在时把旧键的值搬过来（旧键名仅在此迁移逻辑中出现）
+migrateKey("androidbox-custom-devices-v1", DEVICES_KEY);
 function loadCustomDevices() {
   try {
     const a = JSON.parse(localStorage.getItem(DEVICES_KEY) || "[]");
@@ -183,7 +188,7 @@ function renderApkInfo(info) {
     $("apkIcon").src = info.iconDataUrl;
     $("apkIcon").classList.remove("no-icon");
   } else {
-    // APK 没有可用图标时，退回安卓盒子自己的品牌标
+    // APK 没有可用图标时，退回手机盒子自己的品牌标
     $("apkIcon").src = "../assets/icon.png";
     $("apkIcon").classList.add("no-icon");
   }
@@ -297,6 +302,7 @@ async function loadApkViaDialog() {
 
 function initButtons() {
   $("btnPick").onclick = loadApkViaDialog;
+  initIosButtons();
   $("btnImmersive").onclick = () => setImmersive(!immersive);
   $("btnExitImmersive").onclick = () => setImmersive(false);
   window.addEventListener("keydown", (e) => {
@@ -400,7 +406,7 @@ function initButtons() {
       const w = $("appFrame").contentWindow;
       const ls = w && w.localStorage ? w.localStorage : null;
       if (!ls) return toast("无法访问应用存储");
-      const data = { schema: "androidbox-snapshot/1", exportedAt: new Date().toISOString(),
+      const data = { schema: "phonebox-snapshot/1", exportedAt: new Date().toISOString(),
         origin: $("appFrame").src, localStorage: {} };
       for (let i = 0; i < ls.length; i++) { const k = ls.key(i); data.localStorage[k] = ls.getItem(k); }
       const r = await window.sim.saveSnapshot(JSON.stringify(data, null, 2));
@@ -455,7 +461,7 @@ function tickClock() {
 }
 
 window.addEventListener("DOMContentLoaded", async () => {
-  document.title = `${APP_NAME} AndroidBox · v${APP_VERSION}`;
+  document.title = `${APP_NAME} PhoneBox · v${APP_VERSION}`;
   initDevices();
   initButtons();
   tickClock();
@@ -506,17 +512,89 @@ let nativeBusy = false;
 function setRunMode(mode) {
   runMode = mode;
   document.querySelectorAll(".ms-btn").forEach(b => b.classList.toggle("active", b.dataset.mode === mode));
-  const nativeOn = mode === "native";
+  const nativeOn = mode === "native", iosOn = mode === "ios";
   $("nativePanel").classList.toggle("hidden", !nativeOn);
-  $("appFrame").classList.toggle("hidden", nativeOn);
-  $("nativeFrame").classList.toggle("hidden", !nativeOn);
+  $("iosPanel").classList.toggle("hidden", !iosOn);
+  $("appFrame").classList.toggle("hidden", nativeOn || iosOn);
+  // iOS 与原生模式共用画面元素（两者不同时激活）
+  $("nativeFrame").classList.toggle("hidden", !(nativeOn || iosOn));
   if (!nativeOn) {
     window.sim.nativeFrameOff().catch(() => {});
-    if (loadedInfo) loadIntoFrame();
+    if (loadedInfo && !iosOn) loadIntoFrame();
   } else {
     window.sim.nativeFrameOn().catch(() => {});
   }
+  if (iosOn) { renderIosPanel(); startIosFrames(); }
+  else stopIosFrames();
   renderNativePanel();
+}
+
+// ---------- iOS 模式（解耦：只探测 + 调用外部运行时） ----------
+let iosTimer = null;
+let iosFrame = null;
+async function renderIosPanel() {
+  let p = null;
+  try { p = await window.sim.iosProbe(); } catch {}
+  if (!p) return;
+  const set = (dot, val, ok, text) => {
+    const d = $(dot), v = $(val);
+    if (d) d.className = "np-dot " + (ok ? "ok" : "warn");
+    if (v) v.textContent = text;
+  };
+  set("iosDotRt", "iosRt", p.found && !!p.controller,
+    p.found ? (p.controller ? "已就绪" : "缺控制脚本") : "未安装（点「一键安装指引」）");
+  set("iosDotFw", "iosFw", p.phoneReady,
+    p.phoneReady ? p.phone : "未就绪（需自行制作，约 13.5 GB）");
+  const badge = $("iosBadge");
+  if (badge) {
+    const ready = p.found && p.controller && p.phoneReady;
+    badge.className = "np-badge " + (ready ? "ok" : "warn");
+    badge.textContent = ready ? "可启动" : "待配置";
+  }
+}
+
+function startIosFrames() {
+  stopIosFrames();
+  const tick = async () => {
+    if (runMode !== "ios") return;
+    try {
+      const url = await window.sim.iosScreenshot();
+      if (url && runMode === "ios") {
+        $("nativeFrame").src = url;
+        if (!iosFrame) {
+          iosFrame = await window.sim.iosFrameSize().catch(() => ({ w: 1170, h: 2532 }));
+          frameSizeCache = iosFrame;
+          drawMapGuide(); updateMapReadout();
+        }
+      }
+    } catch {}
+    if (runMode === "ios") iosTimer = setTimeout(tick, 700);
+  };
+  tick();
+}
+
+function stopIosFrames() {
+  if (iosTimer) { clearTimeout(iosTimer); iosTimer = null; }
+}
+
+function initIosButtons() {
+  $("btnIosStart").onclick = async () => {
+    const r = await window.sim.iosStart();
+    toast(r.ok ? (r.msg || "已启动") : ("启动失败：" + r.msg));
+    $("iosReadout").textContent = "状态：" + (r.ok ? "启动中（首次约 10 分钟）" : r.msg);
+  };
+  $("btnIosStop").onclick = async () => {
+    const r = await window.sim.iosStop();
+    toast(r.ok ? "已停止" : ("停止失败：" + r.msg));
+    $("iosReadout").textContent = "状态：已停止";
+  };
+  $("btnIosPick").onclick = async () => {
+    const r = await window.sim.iosPickPhone();
+    if (!r.ok) toast(r.msg || "已取消");
+    else { toast("固件目录已接入"); renderIosPanel(); }
+  };
+  $("btnIosInstall").onclick = async () => { await window.sim.iosOpenInstall(); toast("已打开安装指引页面"); };
+  $("btnIosDocs").onclick = async () => { await window.sim.iosOpenDocs(); toast("已打开制作教程"); };
 }
 
 function setNpRow(dotId, valId, ok, text) {
@@ -592,7 +670,8 @@ window.sim.onNativeFrame((b64) => {
 });
 
 // 坐标映射配置（可编辑 + 持久化）
-const MAP_KEY = "androidbox-coordinate-mapping-v1";
+const MAP_KEY = "phonebox-coordinate-mapping-v1";
+migrateKey("androidbox-coordinate-mapping-v1", MAP_KEY);
 function loadMapCfg() {
   try {
     const o = JSON.parse(localStorage.getItem(MAP_KEY) || "{}");
@@ -720,8 +799,10 @@ let frameSizeCache = null;
   };
 
   img.addEventListener("pointerdown", async (e) => {
-    if (runMode !== "native") return;
-    if (!frameSizeCache) frameSizeCache = await window.sim.nativeFrameSize();
+    if (runMode !== "native" && runMode !== "ios") return;
+    if (!frameSizeCache) frameSizeCache = runMode === "ios"
+      ? await window.sim.iosFrameSize().catch(() => ({ w: 1170, h: 2532 }))
+      : await window.sim.nativeFrameSize();
     const p = await toDevice(e);
     if (!p) return;
     e.preventDefault();
@@ -729,11 +810,15 @@ let frameSizeCache = null;
     down = { x: p.x, y: p.y, t: Date.now() };
     showCross(p);
     updateMapReadout(`点击 → ${p.x},${p.y}`);
-    window.sim.nativeInput("tap", p.x, p.y).catch(() => {});
+    if (runMode === "ios") {
+      window.sim.iosInput("tap", { x: p.x, y: p.y }).catch(() => {});
+    } else {
+      window.sim.nativeInput("tap", p.x, p.y).catch(() => {});
+    }
   });
 
   img.addEventListener("pointerup", async (e) => {
-    if (runMode !== "native" || !down) return;
+    if ((runMode !== "native" && runMode !== "ios") || !down) return;
     const start = down;
     down = null;
     const p = await toDevice(e);
@@ -741,7 +826,11 @@ let frameSizeCache = null;
     const dist = Math.hypot(p.x - start.x, p.y - start.y);
     if (dist > 24) {
       e.preventDefault();
-      window.sim.nativeInput("swipe", start.x, start.y, p.x, p.y).catch(() => {});
+      if (runMode === "ios") {
+        window.sim.iosInput("swipe", { from: [start.x, start.y], to: [p.x, p.y] }).catch(() => {});
+      } else {
+        window.sim.nativeInput("swipe", start.x, start.y, p.x, p.y).catch(() => {});
+      }
     }
   });
 

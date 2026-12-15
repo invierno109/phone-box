@@ -1,12 +1,12 @@
 <div align="center">
 
-# AndroidBox
+# PhoneBox
 
 **Open and experience Android apps right on your PC — no third-party emulator required**
 
 中文版 [README.md](README.md) · License [MIT](LICENSE) · v1.0.0
 
-<img src="assets/icon.svg" width="96" alt="AndroidBox logo">
+<img src="assets/icon.svg" width="96" alt="PhoneBox logo">
 
 </div>
 
@@ -14,7 +14,7 @@
 
 ## What is this?
 
-AndroidBox is a **self-built desktop APK previewer**. Double-click an `.apk` file and it draws an
+PhoneBox is a **self-built desktop APK previewer**. Double-click an `.apk` file and it draws an
 Android phone inside the window, then runs the web app bundled inside that APK — like putting
 your phone on your desktop.
 
@@ -64,8 +64,8 @@ The Electron runtime ships inside.
 ### Option 2 — from source
 
 ```bash
-git clone <repo-url> android-box
-cd android-box
+git clone <repo-url> phone-box
+cd phone-box
 npm install
 npm start
 ```
@@ -85,7 +85,7 @@ npm start
 
 ## Limitations (please read)
 
-AndroidBox uses a **dual-mode** architecture.
+PhoneBox uses a **dual-mode** architecture.
 
 ### Mode A: WebView preview (current default, working)
 
@@ -179,4 +179,4 @@ official Electron runtime and is generally unaffected.
 
 ## License
 
-[MIT](LICENSE) © 2026 AndroidBox Contributors
+[MIT](LICENSE) © 2026 PhoneBox Contributors

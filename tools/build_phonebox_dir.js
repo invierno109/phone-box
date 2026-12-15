@@ -1,22 +1,22 @@
 "use strict";
-// 构建 AndroidBox 产品目录（Windows 文件关联用）
+// 构建 PhoneBox 产品目录（Windows 文件关联用）
 // 产出结构（Electron 标准布局）：
-//   AndroidBox/
-//     安卓盒子.exe              ← electron.exe 副本，注入品牌图标与版本信息
+//   PhoneBox/
+//     手机盒子.exe              ← electron.exe 副本，注入品牌图标与版本信息
 //     resources/…               ← Electron 运行时自带
 //     resources/app/…           ← 应用代码（Electron 自动加载）
 //     assets/icon.ico
-// 用法: node tools/build_androidbox_dir.js [目标目录]
+// 用法: node tools/build_phonebox_dir.js [目标目录]
 const fs = require("fs");
 const path = require("path");
 const { execFileSync } = require("child_process");
 
 const ROOT = path.join(__dirname, "..");
 const SRC = ROOT;   // 脚本位于项目根的 tools/ 下，项目根即源码根
-const OUT = path.resolve(process.argv[2] || path.join(ROOT, "AndroidBox"));
+const OUT = path.resolve(process.argv[2] || path.join(ROOT, "PhoneBox"));
 const ELECTRON_DIST = path.join(SRC, "node_modules", "electron", "dist");
-const EXE_NAME = "安卓盒子.exe";
-const APP_NAME = "安卓盒子";
+const EXE_NAME = "手机盒子.exe";
+const APP_NAME = "手机盒子";
 const VERSION = "1.0.0";
 
 function log(s) { console.log(s); }
@@ -67,7 +67,7 @@ function copyPkgWithDeps(pkgName, destRoot, seen = new Set()) {
 }
 
 // electron 包本身也要能被 require 到（main.js 里 require("electron")），
-// 但只需要它的 index.js/package.json —— 运行时本体已在 AndroidBox 根目录
+// 但只需要它的 index.js/package.json —— 运行时本体已在 PhoneBox 根目录
 const electronPkgSrc = path.join(SRC, "node_modules", "electron");
 const electronPkgDst = path.join(appNodeModules, "electron");
 fs.mkdirSync(electronPkgDst, { recursive: true });
@@ -84,7 +84,7 @@ for (const dep of prodDeps) {
 // package.json：改 main 指向 src/main.js，去掉开发期脚本
 const pkg = require(path.join(SRC, "package.json"));
 pkg.main = "src/main.js";
-pkg.name = "androidbox";
+pkg.name = "phone-box";
 pkg.productName = APP_NAME;
 pkg.version = VERSION;
 delete pkg.devDependencies;
@@ -101,8 +101,8 @@ try {
       targetExe,
       "--set-icon", iconPath,
       "--set-version-string", "ProductName", APP_NAME,
-      "--set-version-string", "FileDescription", `${APP_NAME} AndroidBox · 在电脑上预览安卓应用`,
-      "--set-version-string", "CompanyName", "AndroidBox",
+      "--set-version-string", "FileDescription", `${APP_NAME} PhoneBox · 在电脑上预览手机应用`,
+      "--set-version-string", "CompanyName", "PhoneBox",
       "--set-version-string", "LegalCopyright", "MIT License",
       "--set-file-version", VERSION,
       "--set-product-version", VERSION,
@@ -116,15 +116,15 @@ try {
 }
 
 log("==> 写入启动脚本");
-fs.writeFileSync(path.join(OUT, "启动安卓盒子.bat"),
+fs.writeFileSync(path.join(OUT, "启动手机盒子.bat"),
   "@echo off\r\n" +
   "cd /d \"%~dp0\"\r\n" +
   `start "" "${path.join(OUT, EXE_NAME)}" %*\r\n`);
 
 fs.writeFileSync(path.join(OUT, "卸载文件关联.bat"),
   "@echo off\r\n" +
-  "reg delete \"HKCU\\Software\\Classes\\.apk\" /v AndroidBox.Apk /f >nul 2>&1\r\n" +
-  "reg delete \"HKCU\\Software\\Classes\\AndroidBox.Apk\" /f >nul 2>&1\r\n" +
+  "reg delete \"HKCU\\Software\\Classes\\.apk\" /v PhoneBox.Apk /f >nul 2>&1\r\n" +
+  "reg delete \"HKCU\\Software\\Classes\\PhoneBox.Apk\" /f >nul 2>&1\r\n" +
   "echo 已移除 .apk 的「打开方式」关联\r\n" +
   "pause\r\n");
 

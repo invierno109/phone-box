@@ -1,12 +1,12 @@
 <div align="center">
 
-# 安卓盒子 AndroidBox
+# 手机盒子 PhoneBox
 
-**在电脑上直接打开并体验安卓应用 —— 无需任何第三方模拟器**
+**在电脑上直接打开并体验手机应用 —— 无需任何第三方模拟器**
 
 [English](README_EN.md) · 许可证 [MIT](LICENSE) · 版本 v1.0.0
 
-<img src="assets/icon.svg" width="96" alt="AndroidBox 图标">
+<img src="assets/icon.svg" width="96" alt="PhoneBox 图标">
 
 </div>
 
@@ -14,7 +14,7 @@
 
 ## 这是什么
 
-安卓盒子是一个**自研的桌面 APK 预览器**。双击一个 `.apk` 文件，它会在窗口里画出一台安卓手机，
+手机盒子是一个**自研的桌面 APK 预览器**。双击一个 `.apk` 文件，它会在窗口里画出一台安卓手机，
 并把 APK 里内嵌的网页应用跑起来 —— 就像把手机搬到了电脑屏幕上。
 
 **零依赖第三方模拟器**：不下载系统镜像（网页模式），不占用虚拟化资源，
@@ -66,8 +66,8 @@ APK 文件
 ### 方式二：从源码运行
 
 ```bash
-git clone <repo-url> android-box
-cd android-box
+git clone <repo-url> phone-box
+cd phone-box
 npm install
 npm start
 ```
@@ -87,10 +87,10 @@ npm start
 
 ## 在 Windows 的「打开方式」里打开 APK
 
-安卓盒子可以注册为 `.apk` 的打开方式 —— 右键 APK →「打开方式」→ 选中「安卓盒子 AndroidBox」。
+手机盒子可以注册为 `.apk` 的打开方式 —— 右键 APK →「打开方式」→ 选中「手机盒子 PhoneBox」。
 
 ```bash
-node tools/build_androidbox_dir.js      # 构建产品目录（含品牌图标）
+node tools/build_phonebox_dir.js      # 构建产品目录（含品牌图标）
 node tools/register_apk_assoc.js install # 注册关联（HKCU，免管理员）
 ```
 
@@ -98,7 +98,7 @@ node tools/register_apk_assoc.js install # 注册关联（HKCU，免管理员）
 
 ## 能力边界（请先读这段）
 
-AndroidBox 采用**双模式**架构：
+PhoneBox 采用**双模式**架构：
 
 ### 模式 A：WebView 预览（当前默认，已可用）
 
@@ -191,4 +191,4 @@ A：部分企业/安全策略会拦截未签名的可执行文件。本项目源
 
 ## 许可证
 
-[MIT](LICENSE) © 2026 AndroidBox Contributors
+[MIT](LICENSE) © 2026 PhoneBox Contributors

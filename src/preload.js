@@ -7,6 +7,17 @@ contextBridge.exposeInMainWorld("sim", {
   getCurrent: () => ipcRenderer.invoke("get-current"),
   openExternal: (u) => ipcRenderer.invoke("open-external", u),
   onApkLoaded: (cb) => ipcRenderer.on("apk-loaded", (_e, payload) => cb(payload)),
+  // iOS 运行时（解耦）
+  iosProbe: () => ipcRenderer.invoke("ios-probe"),
+  iosOpenInstall: () => ipcRenderer.invoke("ios-open-install"),
+  iosOpenDocs: () => ipcRenderer.invoke("ios-open-docs"),
+  iosPickPhone: () => ipcRenderer.invoke("ios-pick-phone"),
+  iosStart: () => ipcRenderer.invoke("ios-start"),
+  iosStop: () => ipcRenderer.invoke("ios-stop"),
+  iosStatus: () => ipcRenderer.invoke("ios-status"),
+  iosScreenshot: () => ipcRenderer.invoke("ios-screenshot"),
+  iosFrameSize: () => ipcRenderer.invoke("ios-frame-size"),
+  iosInput: (method, params) => ipcRenderer.invoke("ios-input", method, params),
   // 多标签页
   sessionOpen: (p) => ipcRenderer.invoke("session-open", p),
   sessionList: () => ipcRenderer.invoke("session-list"),

@@ -1,6 +1,6 @@
 @echo off
 setlocal
-title Android Simulator (self-built)
+title Phone Simulator (self-built)
 cd /d "%~dp0"
 
 REM Electron must NOT run in Node-only mode; some environments set this globally.
