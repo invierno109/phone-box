@@ -139,6 +139,25 @@ function applyDevice() {
 // 缩放适配：按可视区域把整机等比缩放，避免内容被窗口截断
 // ---------- 沉浸模式 ----------
 let immersive = false;
+
+// 沉浸模式：网页内容 #app 默认有 max-width(760/820px)，窗口拉宽时两边留白、
+// 感觉「宽度无法再放大」。沉浸时注入样式取消上限，让内容随窗口铺满。
+function applyImmersiveWebWidth(on) {
+  try {
+    const doc = $("appFrame").contentDocument;
+    if (!doc || !doc.head) return;
+    let tag = doc.getElementById("phonebox-immersive-style");
+    if (on) {
+      if (!tag) {
+        tag = doc.createElement("style");
+        tag.id = "phonebox-immersive-style";
+        tag.textContent = "#app{max-width:none !important;width:100% !important;padding-left:8px !important;padding-right:8px !important}";
+        doc.head.appendChild(tag);
+      }
+    } else if (tag) tag.remove();
+  } catch {}
+}
+
 function setImmersive(on) {
   immersive = !!on;
   document.body.classList.toggle("immersive", immersive);
@@ -147,6 +166,7 @@ function setImmersive(on) {
   // （原生模式启动失败后 error 遮罩可能残留，否则沉浸下看起来是全黑）
   if (runMode !== "native") {
     const st = $("nativeStatus"); if (st) st.classList.add("hidden");
+    applyImmersiveWebWidth(immersive);
   }
   fitDevice();
   toast(immersive ? "沉浸模式：屏幕铺满窗口，Esc 退出" : "已退出沉浸模式");
@@ -154,8 +174,7 @@ function setImmersive(on) {
 
 function fitDevice() {
   if (immersive) {
-    // 沉浸模式由 CSS 直接铺满（.screen/.viewport 100%）——
-    // 不再用 JS 设 inline 宽高（会被 CSS !important 覆盖，且易算成 0 导致黑屏）
+    // 沉浸模式由 CSS 直接铺满（.screen/.viewport 100%），画面随窗口尺寸自适应
     const scr = document.querySelector(".screen");
     if (scr) { scr.style.width = ""; scr.style.height = ""; }
     $("deviceScaler").style.transform = "none";
@@ -230,6 +249,8 @@ function loadIntoFrame() {
   frame.setAttribute("sandbox", "allow-scripts allow-forms allow-modals allow-popups allow-same-origin allow-downloads allow-pointer-lock allow-presentation allow-orientation-lock");
   $("placeholder").classList.add("hidden");
   frame.src = `http://127.0.0.1:${loadedPort}/index.html?dev=${encodeURIComponent(d.id)}`;
+  // iframe 重新加载后 document 重建，若正处于沉浸模式需重新注入铺满样式
+  frame.addEventListener("load", () => { if (immersive) applyImmersiveWebWidth(true); }, { once: true });
   $("stState").textContent = "运行中";
   $("stageTip").textContent = `正在运行 ${loadedInfo ? loadedInfo.fileName : "APK"}`;
 }
@@ -554,6 +575,10 @@ function setRunMode(mode) {
     window.sim.nativeFrameOff().catch(() => {});
     if (loadedInfo && !iosOn) loadIntoFrame();
     const st = $("nativeStatus"); if (st) st.classList.add("hidden");
+    // 映射框/准星是原生模式专用叠加层，切回 Web/iOS 必须清掉（否则绿框残留）
+    const g = $("mapGuide"), c = $("mapCross");
+    if (g) g.classList.add("hidden");
+    if (c) c.classList.add("hidden");
   } else {
     // 每次进入原生模式都重新点亮抓帧（离开时 nativeFrameOff 会停掉）
     window.sim.nativeFrameOn().catch(() => {});
@@ -752,6 +777,8 @@ function applyMapFit() {
 // 映射框 / 准星叠加层
 function drawMapGuide() {
   const img = $("nativeFrame"), guide = $("mapGuide");
+  // 仅原生模式显示（iOS 走自己的帧逻辑，Web 模式不该有绿框）
+  if (runMode !== "native") { if (guide) guide.classList.add("hidden"); return; }
   if (!img || !guide || !frameSizeCache) return;
   const r = img.getBoundingClientRect();
   const a = window.Mapping.activeRect(r.width, r.height, frameSizeCache.w, frameSizeCache.h, mapCfg);

@@ -228,10 +228,11 @@ body.immersive .navbar { display: none !important; }
 body.immersive .screen {
   border-radius: 0 !important;
   width: 100% !important; height: 100% !important;
-  /* 保持应用画面比例，铺不满处留黑边，避免游戏画面被拉伸 */
   max-width: 100%; max-height: 100%;
 }
 body.immersive .device.rotate .screen { width: 100% !important; height: 100% !important; }
+/* 沉浸模式：原生画面铺满窗口，映射框由 JS 按 runMode 隐藏 */
+body.immersive .native-frame { object-fit: fill !important; }
 body.immersive .immersive-exit { display: flex; }
 .immersive-exit {
   display: none; position: fixed; right: 12px; top: 46px; z-index: 999;

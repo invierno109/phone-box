@@ -243,7 +243,7 @@ const APP_VERSION = "1.0.0";
 
 function createWindow() {
   const win = new BrowserWindow({
-    width: 1360, height: 940, minWidth: 1000, minHeight: 720,
+    width: 1360, height: 940, minWidth: 480, minHeight: 360,
     backgroundColor: "#0b0f16",
     title: `${APP_NAME} ${APP_ID} · v${APP_VERSION}`,
     icon: path.join(__dirname, "..", "assets", "icon.png"),
