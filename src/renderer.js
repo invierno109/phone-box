@@ -777,8 +777,8 @@ function applyMapFit() {
 // 映射框 / 准星叠加层
 function drawMapGuide() {
   const img = $("nativeFrame"), guide = $("mapGuide");
-  // 仅原生模式显示（iOS 走自己的帧逻辑，Web 模式不该有绿框）
-  if (runMode !== "native") { if (guide) guide.classList.add("hidden"); return; }
+  // 仅原生模式 + 非沉浸显示校准框；沉浸是纯净画面，不要绿框
+  if (runMode !== "native" || immersive) { if (guide) guide.classList.add("hidden"); return; }
   if (!img || !guide || !frameSizeCache) return;
   const r = img.getBoundingClientRect();
   const a = window.Mapping.activeRect(r.width, r.height, frameSizeCache.w, frameSizeCache.h, mapCfg);
@@ -875,6 +875,7 @@ let frameSizeCache = null;
   };
   const showCross = (dev) => {
     const cross = $("mapCross");
+    if (immersive) return; // 沉浸模式不显示点击准星，保持纯净画面
     if (!cross || !frameSizeCache || !mapCfg.showCross) return;
     const r = img.getBoundingClientRect();
     const s = window.Mapping.toScreen(dev.x, dev.y, r.width, r.height,

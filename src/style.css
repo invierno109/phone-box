@@ -231,8 +231,8 @@ body.immersive .screen {
   max-width: 100%; max-height: 100%;
 }
 body.immersive .device.rotate .screen { width: 100% !important; height: 100% !important; }
-/* 沉浸模式：原生画面铺满窗口，映射框由 JS 按 runMode 隐藏 */
-body.immersive .native-frame { object-fit: fill !important; }
+/* 沉浸模式：画面 object-fit 由 mapCfg 决定（applyMapFit 设 inline），
+   不用 !important 强改 fill —— 否则画面拉伸但坐标映射仍按 contain 算，点击错位 */
 body.immersive .immersive-exit { display: flex; }
 .immersive-exit {
   display: none; position: fixed; right: 12px; top: 46px; z-index: 999;
