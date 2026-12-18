@@ -255,7 +255,20 @@
             </div>
             <div class="viewport" id="viewport">
               <iframe id="appFrame" title="APK 应用"></iframe>
-              <img id="nativeFrame" class="native-frame hidden" alt="原生模式画面">
+              <img id="nativeFrame" class="native-frame hidden" alt="">
+              <div id="nativeStatus" class="native-status hidden">
+                <div class="ns-box">
+                  <div id="nsSpinner" class="ns-spinner"></div>
+                  <div id="nsIcon" class="ns-icon hidden">▣</div>
+                  <div id="nsTitle" class="ns-title">原生模式</div>
+                  <div id="nsDesc" class="ns-desc">正在准备…</div>
+                  <div id="nsSteps" class="ns-steps hidden">
+                    <div class="ns-step" id="nsStep1"><span class="ns-dot"></span>启动 Android 模拟器（首次约 30~60 秒）</div>
+                    <div class="ns-step" id="nsStep2"><span class="ns-dot"></span>等待系统开机</div>
+                    <div class="ns-step" id="nsStep3"><span class="ns-dot"></span>安装并运行应用</div>
+                  </div>
+                </div>
+              </div>
               <div id="mapGuide" class="map-guide hidden"></div>
               <div id="mapCross" class="map-cross hidden"></div>
               <div id="notifBanner" class="notif-banner hidden"></div>

@@ -204,14 +204,27 @@ function startEmulator() {
 /** 等待 Android 启动完成 */
 function waitBoot(timeoutMs = 180000) {
   const t0 = Date.now();
-  const serial = emulatorSerial();
-  if (!serial) return { ok: false, msg: "emulator 未连接" };
+  let serial = null;
+  // 等 adb 设备上线：startEmulator 只是 spawn 进程，设备要几秒后才连上。
+  // 旧实现开头就检查、没有则直接失败 → 竞态导致「emulator 未连接」假失败。
+  while (Date.now() - t0 < timeoutMs) {
+    serial = emulatorSerial();
+    if (serial) break;
+    sleepSync(2000);
+  }
+  if (!serial) return { ok: false, msg: "emulator 未连接（等待设备上线超时）" };
   while (Date.now() - t0 < timeoutMs) {
     const r = adb(["-s", serial, "shell", "getprop", "sys.boot_completed"], { timeout: 10000 });
     if (r.ok && r.out.trim() === "1") return { ok: true, serial };
-    execSync("timeout /t 2 /nobreak >nul 2>&1", { shell: "cmd.exe" });
+    sleepSync(2000);
   }
   return { ok: false, msg: "等待启动超时" };
+}
+
+/** 同步睡眠（不依赖 cmd.exe timeout，避免非交互环境报错） */
+function sleepSync(ms) {
+  try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); }
+  catch { execSync("timeout /t " + Math.ceil(ms / 1000) + " /nobreak >nul 2>&1", { shell: "cmd.exe" }); }
 }
 
 function stopEmulator() {

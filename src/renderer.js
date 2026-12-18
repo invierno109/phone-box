@@ -143,23 +143,23 @@ function setImmersive(on) {
   immersive = !!on;
   document.body.classList.toggle("immersive", immersive);
   $("btnImmersive").textContent = immersive ? "⛶ 退出沉浸" : "⛶ 沉浸";
+  // 普通(iOS/Web)模式开沉浸时，确保原生状态遮罩不盖住画面
+  // （原生模式启动失败后 error 遮罩可能残留，否则沉浸下看起来是全黑）
+  if (runMode !== "native") {
+    const st = $("nativeStatus"); if (st) st.classList.add("hidden");
+  }
   fitDevice();
   toast(immersive ? "沉浸模式：屏幕铺满窗口，Esc 退出" : "已退出沉浸模式");
 }
 
 function fitDevice() {
   if (immersive) {
-    // 等比铺满舞台（letterbox），画面不被拉伸；机身与按键由 CSS 隐藏
-    const wrap = $("deviceWrap");
+    // 沉浸模式由 CSS 直接铺满（.screen/.viewport 100%）——
+    // 不再用 JS 设 inline 宽高（会被 CSS !important 覆盖，且易算成 0 导致黑屏）
     const scr = document.querySelector(".screen");
-    const rotate = $("chkRotate").checked;
-    const aw = wrap.clientWidth, ah = wrap.clientHeight;
-    const dw = rotate ? currentDevice.h : currentDevice.w;
-    const dh = rotate ? currentDevice.w : currentDevice.h;
-    const scale = Math.min(aw / dw, ah / dh);
-    const w = Math.max(1, Math.floor(dw * scale)), h = Math.max(1, Math.floor(dh * scale));
-    scr.style.width = w + "px"; scr.style.height = h + "px";
+    if (scr) { scr.style.width = ""; scr.style.height = ""; }
     $("deviceScaler").style.transform = "none";
+    requestAnimationFrame(() => { if (typeof drawMapGuide === "function") drawMapGuide(); });
     return;
   }
   const wrap = $("deviceWrap");
@@ -509,6 +509,38 @@ window.addEventListener("DOMContentLoaded", async () => {
 let runMode = "web";         // "web" | "native"
 let nativeBusy = false;
 
+// ── 原生模式启动状态（画面区显式进度确认）──
+let nativeStage = "idle";    // idle | booting | waiting | installing | ready | error
+function setNativeStage(stage, desc) {
+  nativeStage = stage;
+  const box = $("nativeStatus");
+  if (!box) return;
+  if (stage === "ready") { box.classList.add("hidden"); return; }
+  box.classList.remove("hidden");
+  const spinner = $("nsSpinner"), icon = $("nsIcon"), steps = $("nsSteps");
+  const title = $("nsTitle"), d = $("nsDesc");
+  if (stage === "idle") {
+    spinner.classList.add("hidden"); icon.classList.remove("hidden");
+    steps.classList.add("hidden");
+    title.textContent = "原生模式已就绪";
+    d.textContent = desc || "未启动模拟器。在左侧面板点「启动 Android 模拟器」开始。";
+  } else {
+    spinner.classList.remove("hidden"); icon.classList.add("hidden");
+    steps.classList.remove("hidden");
+    const titles = { booting: "正在启动 Android 模拟器", waiting: "等待 Android 系统开机", installing: "正在安装并运行应用", error: "启动未完成" };
+    title.textContent = titles[stage] || "原生模式";
+    d.textContent = desc || (stage === "error" ? "请查看下方提示，或重试。" : "首次启动约需 30~60 秒，请稍候…");
+    const order = ["booting", "waiting", "installing"];
+    const cur = order.indexOf(stage);
+    order.forEach((s, i) => {
+      const el = $("nsStep" + (i + 1));
+      if (!el) return;
+      el.classList.toggle("done", i < cur);
+      el.classList.toggle("doing", i === cur);
+    });
+  }
+}
+
 function setRunMode(mode) {
   runMode = mode;
   document.querySelectorAll(".ms-btn").forEach(b => b.classList.toggle("active", b.dataset.mode === mode));
@@ -521,8 +553,22 @@ function setRunMode(mode) {
   if (!nativeOn) {
     window.sim.nativeFrameOff().catch(() => {});
     if (loadedInfo && !iosOn) loadIntoFrame();
+    const st = $("nativeStatus"); if (st) st.classList.add("hidden");
   } else {
+    // 每次进入原生模式都重新点亮抓帧（离开时 nativeFrameOff 会停掉）
     window.sim.nativeFrameOn().catch(() => {});
+    window._lastNativeFrameAt = Date.now();
+    // 有帧缓存先短暂显示旧画面；若 3 秒内没有新帧，兜底提示改回等待态
+    if (window._nativeFrameSeen) {
+      setNativeStage("ready");
+      clearTimeout(window._nativeStaleTimer);
+      window._nativeStaleTimer = setTimeout(() => {
+        if (runMode === "native" && Date.now() - (window._lastNativeFrameAt || 0) > 3000) {
+          setNativeStage("waiting", "画面回传中断，正在等待模拟器重新出图…");
+          window.sim.nativeFrameOn().catch(() => {});
+        }
+      }, 3500);
+    } else setNativeStage("idle");
   }
   if (iosOn) { renderIosPanel(); startIosFrames(); }
   else stopIosFrames();
@@ -635,20 +681,30 @@ async function nativeStart() {
   nativeBusy = true;
   const btn = $("btnNativeStart");
   if (btn) { btn.disabled = true; btn.textContent = "启动中…"; }
-  toast("正在启动 Android 模拟器，首次约需 30~60 秒…");
-  const r = await window.sim.nativeStart();
+  // 阶段 1：启动模拟器（IPC 内部会等 adb 上线 + 开机）
+  setNativeStage("booting", "正在启动 Android 模拟器，首次约需 30~60 秒…");
+  // IPC 是整体的，无法拿到内部进度；用定时器推进步骤，让用户看到「在动」
+  const stepTimer = setTimeout(() => { if (nativeStage === "booting") setNativeStage("waiting", "模拟器进程已拉起，正在等待 Android 系统开机…"); }, 15000);
+  let r;
+  try { r = await window.sim.nativeStart(); }
+  catch (e) { r = { ok: false, msg: e.message || String(e) }; }
+  clearTimeout(stepTimer);
   nativeBusy = false;
   if (btn) { btn.disabled = false; btn.textContent = "启动 Android 模拟器"; }
   if (!r.ok) {
+    setNativeStage("error", "启动失败：" + (r.msg || "未知错误"));
     toast("启动失败：" + r.msg);
     renderNativePanel();
     return;
   }
-  toast("Android 已启动，正在安装并运行 APK…");
+  // 阶段 3：安装并运行应用
+  setNativeStage("installing", "模拟器已就绪，正在安装并运行应用…");
   if (currentApkPath) {
     const ir = await window.sim.nativeInstallLaunch(currentApkPath);
     toast(ir.ok ? ir.msg : "安装/启动失败：" + ir.msg);
+    if (!ir.ok) setNativeStage("error", "安装失败：" + (ir.msg || "未知错误"));
   } else {
+    setNativeStage("idle", "Android 已启动，请先在上方选择要运行的 APK，然后再次点击启动。");
     toast("Android 已启动，请先在上方选择要运行的 APK");
   }
   $("placeholder").classList.add("hidden");
@@ -662,6 +718,11 @@ window.sim.onNativeFrame((b64) => {
   // 直接用 data URL：file:// 页面下 blob: 会被 CSP 拒绝（img-src 不匹配 null origin），
   // data: 则始终可用。主进程送来的是 base64 的 JPEG。
   img.src = "data:image/jpeg;base64," + b64;
+  // 收到帧 → 画面已就绪，移除启动进度遮罩（并刷新 staleness 计时）
+  window._nativeFrameSeen = true;
+  window._lastNativeFrameAt = Date.now();
+  clearTimeout(window._nativeStaleTimer);
+  setNativeStage("ready");
   // 通知映射层刷新画面尺寸（原生模式刚启动 / 分辨率变化时）
   if (!window._mapFrameNotified) {
     window._mapFrameNotified = true;

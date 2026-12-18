@@ -643,23 +643,27 @@ function startNativeFrames(win) {
     const t0 = Date.now();
     try {
       const buf = native.captureScreen();
-      if (!buf) return;
-      // contextBridge 的回调参数不支持直接传 Uint8Array，
-      // 且 PNG 体积过大（760KB/帧）。这里用 Electron 内置 nativeImage 转成
-      // JPEG 再 base64 传输，体积能降到十分之一左右。
-      const jpg = nativeImage.createFromBuffer(buf).toJPEG(60);
-      if (!jpg || !jpg.length) return;
-      win.webContents.send("native-frame", jpg.toString("base64"));
-      perf.frames++;
-      perf.bytes = jpg.length;
-      perf.lastMs = Date.now() - t0;
-      perf.avgMs = perf.avgMs ? Math.round(perf.avgMs * 0.8 + perf.lastMs * 0.2) : perf.lastMs;
-      perf.fps = perf.avgMs ? Math.round(1000 / (perf.avgMs + Math.max(50, 250 - perf.avgMs))) : 0;
-      // P5：自适应节奏 —— 抓帧耗时接近/超过间隔时放宽间隔，避免任务堆积
-      if (perf.lastMs > perf.interval * 0.85) {
-        perf.interval = Math.min(1200, perf.interval + 100);
-      } else if (perf.lastMs < perf.interval * 0.4 && perf.interval > 300) {
-        perf.interval = Math.max(300, perf.interval - 50);
+      // 模拟器未就绪时 captureScreen 返回 null —— 不能 return，
+      // 否则递归调度被跳过、抓帧永久停死（表现为画面黑屏 + 尚未开始回传）
+      if (buf) {
+        // contextBridge 的回调参数不支持直接传 Uint8Array，
+        // 且 PNG 体积过大（760KB/帧）。这里用 Electron 内置 nativeImage 转成
+        // JPEG 再 base64 传输，体积能降到十分之一左右。
+        const jpg = nativeImage.createFromBuffer(buf).toJPEG(60);
+        if (jpg && jpg.length) {
+          win.webContents.send("native-frame", jpg.toString("base64"));
+          perf.frames++;
+          perf.bytes = jpg.length;
+          perf.lastMs = Date.now() - t0;
+          perf.avgMs = perf.avgMs ? Math.round(perf.avgMs * 0.8 + perf.lastMs * 0.2) : perf.lastMs;
+          perf.fps = perf.avgMs ? Math.round(1000 / (perf.avgMs + Math.max(50, 250 - perf.avgMs))) : 0;
+          // P5：自适应节奏 —— 抓帧耗时接近/超过间隔时放宽间隔，避免任务堆积
+          if (perf.lastMs > perf.interval * 0.85) {
+            perf.interval = Math.min(1200, perf.interval + 100);
+          } else if (perf.lastMs < perf.interval * 0.4 && perf.interval > 300) {
+            perf.interval = Math.max(300, perf.interval - 50);
+          }
+        }
       }
     } catch (e) {
       if (process.env.AB_DEBUG) console.log("[native-frame] 错误:", e && e.message);
