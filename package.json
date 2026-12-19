@@ -1,7 +1,7 @@
 {
   "name": "phone-box",
   "version": "1.0.0",
-  "description": "自研手机模拟器 · 直接在电脑上运行 APK 内的 WebView 应用",
+  "description": "手机盒子 PhoneBox · 在电脑上运行手机应用：WebView 秒开、原生模式跑任意 APK、支持 IPA/HAP 预览",
   "main": "src/main.js",
   "author": "rmf",
   "license": "MIT",

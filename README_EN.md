@@ -2,7 +2,7 @@
 
 # PhoneBox
 
-**Open and experience Android apps right on your PC — no third-party emulator required**
+**Open and experience mobile apps right on your PC — instant WebView mode, native mode for any APK**
 
 中文版 [README.md](README.md) · License [MIT](LICENSE) · v1.0.0
 
@@ -14,12 +14,12 @@
 
 ## What is this?
 
-PhoneBox is a **self-built desktop APK previewer**. Double-click an `.apk` file and it draws an
-Android phone inside the window, then runs the web app bundled inside that APK — like putting
-your phone on your desktop.
+PhoneBox is a **self-built desktop mobile-app runner**. Double-click an `.apk` and it draws a
+phone inside the window, then picks the right way to run it:
 
-**No third-party emulator required**: no system image download in WebView mode, no
-virtualization overhead. The whole thing is a single Electron runtime.
+- **WebView mode** (default, instant): runs web apps bundled in the APK — just one Electron runtime, no system image download.
+- **Native mode** (optional): runs any native APK via the official Android Emulator, with full Dalvik/ART and system services.
+- **iOS / HarmonyOS packages**: WebView pages inside `.ipa` / `.hap` can be previewed; native-only packages are clearly marked as unsupported.
 
 ## How it works
 
@@ -85,7 +85,7 @@ npm start
 
 ## Limitations (please read)
 
-PhoneBox uses a **dual-mode** architecture.
+PhoneBox uses a **three-mode** architecture.
 
 ### Mode A: WebView preview (current default, working)
 
@@ -96,8 +96,8 @@ Parses `assets/public` from the APK, serves it over local HTTP, renders it with 
 - ❌ Does not execute native `.so` code inside the APK
 - ❌ Not a complete Android system: no Dalvik/ART, no system services, no notifications
 
-> **Pure-native apps open to a blank screen** — an inherent boundary of this mode, not a bug.
-> The panel shows "Web 资源：无（原生 APK）" so the reason is explicit.
+> **Pure-native apps won't run in WebView mode** — switch to Native mode (Mode B) instead.
+> WebView mode shows "Web 资源：无（原生 APK）" so the reason is explicit.
 
 ### Mode B: Native mode (implemented ✅)
 
@@ -116,12 +116,18 @@ Runs **arbitrary native APKs** with a real Dalvik/ART, system services and notif
 Implementation notes and the pitfalls hit along the way:
 [**Native Mode Technical Plan**](docs/native-mode-plan.md).
 
-Both modes coexist long-term: **Mode A always stays available**, even when Mode B is not.
+### Mode C: iOS / HarmonyOS package preview (implemented ✅)
+
+- Drop `.ipa` / `.hap` / `.hsp`: WebView pages inside the package (IPA `www`/`public`, HAP `resources/rawfile`) are previewed by the same local HTTP server
+- Native-only iOS / HarmonyOS packages cannot run on Windows — the UI says so explicitly instead of pretending otherwise
+- Native iOS execution uses a decoupled approach: it detects an externally installed runtime and **does not bundle the ~13.5 GB firmware**
+
+All three modes coexist: **Mode A always stays available**; B/C depend on the local environment.
 
 ## Development
 
 ```
-android-box/
+phone-box/
 ├─ src/
 │  ├─ main.js        main process: window, local HTTP server, APK loading, IPC
 │  ├─ apk.js         APK parsing: zip reader + binary AXML parser + icon extraction
@@ -148,19 +154,24 @@ npm run test:e2e   # end-to-end (start the app with --remote-debugging-port=9333
 
 **Native mode** (see [Native Mode Technical Plan](docs/native-mode-plan.md))
 
-- [ ] P1 Virtualization detection + native-mode entry + explicit availability message (kills the blank-screen confusion)
-- [ ] P2 Image download and AVD lifecycle management
-- [ ] P3 In-window Emulator embedding + APK install & launch
-- [ ] P4 Notification forwarding, device presets aligned with native mode
-- [ ] P5 Image slimming (drop sensors) and performance tuning
+- [x] P1 Virtualization detection + native-mode entry + explicit availability message
+- [x] P2 Image download and AVD lifecycle management
+- [x] P3 Screen streaming + APK install & launch (native apps verified running on Android 14)
+- [x] P4 Notification forwarding, device presets aligned with native mode
+- [x] P5 Image slimming (drop sensors), performance tuning, one-click image install/delete
 
 **Other**
 
-- [ ] Multiple APKs in parallel tabs
-- [ ] App data import / export (localStorage snapshots)
+- [x] Multiple APKs in parallel tabs
+- [x] App data import / export (localStorage snapshots)
 - [x] Screen recording and screenshot export
 - [x] More device presets (custom resolution and density)
-- [ ] LAN screen sharing (phone browser reaches the emulator on your PC)
+- [x] LAN screen sharing (phone browser reaches the emulator on your PC)
+- [x] Immersive mode (screen fills window; native view adapts to window ratio)
+- [x] Game input forwarding (tap / swipe / keys → adb input)
+- [x] Fully editable coordinate mapping (fit / zoom / offset / rotate / flip)
+- [x] IPA / HAP WebView preview
+- [x] Decoupled iOS runtime detection (external install, no bundled firmware)
 
 ## FAQ
 
@@ -171,7 +182,7 @@ Native mode — which is designed to handle exactly this — is documented in th
 [technical plan](docs/native-mode-plan.md).
 
 **Q: Can I run WeChat / Taobao?**
-A: No. Those are fully native apps with large native libraries and need a real Android environment.
+A: In Native mode, yes — such native APKs can be installed and launched (UI shows and basic interaction works). However, **sensors are out of scope** (gyroscope / accelerometer / GPS), so features relying on them or specific system services are limited; CPU virtualization is required.
 
 **Q: Windows says "application control policy blocked this file".**
 A: Some corporate security policies block unsigned executables. The source version runs the
