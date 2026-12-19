@@ -43,7 +43,7 @@ animations, fonts and interactions match a real device — no preview distortion
 |---|---|
 | **APK manifest parsing** | Hand-written binary `AndroidManifest.xml` (AXML) parser — package name, version, permissions, icon, size, entry count |
 | **Device shell** | Status bar with clock / signal / battery, notch, bottom nav bar, side volume & power keys |
-| **6 device presets** | Pixel 7 · Galaxy S24 · Xiaomi 14 · OnePlus 12 · Foldable · 10.1" tablet, each with real resolution and density |
+| **8 device presets** | Pixel 7 · Galaxy S24 · Xiaomi 14 · OnePlus 12 · Foldable · 10.1" tablet · **Square watch** · **Round watch** (watch strap and round dial appearance) |
 | **Landscape / portrait** | One-click rotation, the shell turns with it |
 | **Fit-to-window scaling** | Scales the whole device proportionally so nothing gets cut off |
 | **Drag & drop** | Drop an `.apk` straight onto the window |
@@ -121,6 +121,7 @@ Implementation notes and the pitfalls hit along the way:
 - Drop `.ipa` / `.hap` / `.hsp`: WebView pages inside the package (IPA `www`/`public`, HAP `resources/rawfile`) are previewed by the same local HTTP server
 - Native-only iOS / HarmonyOS packages cannot run on Windows — the UI says so explicitly instead of pretending otherwise
 - Native iOS execution uses a decoupled approach: it detects an externally installed runtime and **does not bundle the ~13.5 GB firmware**
+- The iOS panel has a **one-click runtime installer** button (runs only when clicked, never on app startup); installation and firmware-guide text are shown in-app, with no external web links
 
 All three modes coexist: **Mode A always stays available**; B/C depend on the local environment.
 
@@ -172,6 +173,7 @@ npm run test:e2e   # end-to-end (start the app with --remote-debugging-port=9333
 - [x] Fully editable coordinate mapping (fit / zoom / offset / rotate / flip)
 - [x] IPA / HAP WebView preview
 - [x] Decoupled iOS runtime detection (external install, no bundled firmware)
+- [x] Watch device form factors (square / round, strap and dial shell)
 
 ## FAQ
 

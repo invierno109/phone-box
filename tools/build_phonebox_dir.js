@@ -43,7 +43,7 @@ copyDir(ELECTRON_DIST, OUT);
 log("==> 复制应用代码到 resources/app");
 const appDir = path.join(OUT, "resources", "app");
 fs.mkdirSync(appDir, { recursive: true });
-for (const item of ["src", "assets"]) {
+for (const item of ["src", "assets", "tools"]) {
   copyDir(path.join(SRC, item), path.join(appDir, item));
 }
 // 应用自身的依赖：递归拷贝所有传递依赖（yauzl 依赖 pend / buffer-crc32，

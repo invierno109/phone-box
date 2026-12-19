@@ -225,6 +225,8 @@ body.immersive .device { padding: 0; border: none; border-radius: 0; box-shadow:
 body.immersive .side-keys,
 body.immersive .statusbar,
 body.immersive .navbar { display: none !important; }
+body.immersive .device.watch::before,
+body.immersive .device.watch::after { display: none; }
 body.immersive .screen {
   border-radius: 0 !important;
   width: 100% !important; height: 100% !important;
@@ -262,6 +264,28 @@ body.immersive .stage-btn { border-color: var(--brand); color: var(--brand); }
   background: #000; display: flex; flex-direction: column;
 }
 .device.rotate .screen { width: 780px; height: 380px; }
+
+/* ── 手表形态：方表 / 圆表 ── */
+.device.watch {
+  padding: 10px; border-radius: 60px;
+  background: #0a0d13; border: 1px solid #232b38;
+}
+.device.watch::before, .device.watch::after {
+  content: ""; position: absolute; left: 50%; transform: translateX(-50%);
+  width: 46%; height: 46px; background: linear-gradient(180deg, #1a2230, #0d1219);
+  border: 1px solid #232b38; z-index: -1;
+}
+.device.watch::before { top: -48px; border-radius: 14px 14px 0 0; }
+.device.watch::after { bottom: -48px; border-radius: 0 0 14px 14px; }
+.device.watch .screen { border-radius: 46px; }
+.device.watch.round { border-radius: 50%; padding: 8px; }
+.device.watch.round .screen { border-radius: 50%; }
+.device.watch .side-keys, .device.watch .navbar { display: none !important; }
+.device.watch .statusbar { height: 24px; font-size: 10px; padding: 0 12px; }
+.device.watch .notch { display: none; }
+.device.watch.round .statusbar {
+  border-radius: 50% 50% 0 0 / 24px 24px 0 0;
+}
 
 .statusbar {
   height: 30px; flex: none; display: flex; align-items: center; padding: 0 16px;
@@ -418,3 +442,26 @@ body.immersive .stage-btn { border-color: var(--brand); color: var(--brand); }
   border: 1px solid var(--border); font-size: 13px; z-index: 99; box-shadow: var(--shadow);
 }
 .hidden { display: none !important; }
+
+/* 应用内说明弹窗（iOS 引导，不跳外部网页） */
+.modal-mask {
+  position: fixed; inset: 0; z-index: 120; display: flex; align-items: center; justify-content: center;
+  background: rgba(0,0,0,.6);
+}
+.modal-box {
+  width: min(560px, 92vw); max-height: 84vh; overflow: auto;
+  background: var(--panel-3); border: 1px solid var(--border); border-radius: 12px;
+  box-shadow: var(--shadow); color: var(--fg);
+}
+.modal-head {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 14px 18px; border-bottom: 1px solid var(--border); font-weight: 600; font-size: 15px;
+}
+.modal-x { background: none; border: none; color: var(--fg-2); font-size: 16px; cursor: pointer; }
+.modal-body { padding: 16px 18px; font-size: 13px; line-height: 1.7; color: var(--fg-2); }
+.modal-body h4 { margin: 14px 0 6px; color: var(--fg); font-size: 14px; }
+.modal-body h4:first-child { margin-top: 0; }
+.modal-body ol, .modal-body ul { margin: 6px 0; padding-left: 22px; }
+.modal-body li { margin: 4px 0; }
+.modal-body code { background: var(--panel-2); padding: 1px 5px; border-radius: 4px; font-family: Consolas, monospace; }
+.modal-foot { padding: 12px 18px; border-top: 1px solid var(--border); display: flex; justify-content: flex-end; }

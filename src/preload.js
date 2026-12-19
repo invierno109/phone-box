@@ -11,6 +11,7 @@ contextBridge.exposeInMainWorld("sim", {
   iosProbe: () => ipcRenderer.invoke("ios-probe"),
   iosOpenInstall: () => ipcRenderer.invoke("ios-open-install"),
   iosOpenDocs: () => ipcRenderer.invoke("ios-open-docs"),
+  iosAutoInstall: () => ipcRenderer.invoke("ios-auto-install"),
   iosPickPhone: () => ipcRenderer.invoke("ios-pick-phone"),
   iosStart: () => ipcRenderer.invoke("ios-start"),
   iosStop: () => ipcRenderer.invoke("ios-stop"),

@@ -10,6 +10,8 @@ const BUILTIN = [
   { id: "oneplus12", name: "一加 12", w: 402, h: 874, dpr: 3, ua: "CPH2581" },
   { id: "fold", name: "折叠屏", w: 344, h: 882, dpr: 2.5, ua: "SM-F956B" },
   { id: "tablet", name: "平板 10.1\"", w: 800, h: 1280, dpr: 2, ua: "SM-X200" },
+  { id: "watch_square", name: "方表", w: 396, h: 396, dpr: 2, ua: "Watch", watch: true },
+  { id: "watch_round", name: "圆表", w: 454, h: 454, dpr: 2, ua: "Watch", watch: true, round: true },
 ];
 
 const DEVICES_KEY = "phonebox-custom-devices-v1";
@@ -130,6 +132,12 @@ function applyDevice() {
   const scr = document.querySelector(".screen");
   scr.style.width = d.w + "px";
   scr.style.height = d.h + "px";
+  // 手表形态：给机身加 watch/round class，CSS 画表带与圆形表盘
+  const dev = $("device");
+  if (dev) {
+    dev.classList.toggle("watch", !!d.watch);
+    dev.classList.toggle("round", !!d.round);
+  }
   $("chipDev").textContent = d.name;
   $("chipRes").textContent = `${d.w}×${d.h}`;
   $("chipDpi").textContent = `${d.dpr}x · ${Math.round(d.dpr * 160)}dpi`;
@@ -239,8 +247,10 @@ function fitDevice() {
   const pad = 56;
   const availW = wrap.clientWidth - pad;
   const availH = wrap.clientHeight - pad;
-  const baseW = currentDevice.w + 28;
-  const baseH = currentDevice.h + 28;
+  // 手表有上下表带（各约 48px），缩放时预留额外空间避免被裁切
+  const extra = currentDevice.watch ? 110 : 28;
+  const baseW = currentDevice.w + extra;
+  const baseH = currentDevice.h + extra;
   const needW = rotate ? baseH : baseW;
   const needH = rotate ? baseW : baseH;
   const scale = $("chkZoom").checked ? Math.min(1, availW / needW, availH / needH) : 1;
@@ -701,6 +711,41 @@ function stopIosFrames() {
   if (iosTimer) { clearTimeout(iosTimer); iosTimer = null; }
 }
 
+// 应用内说明弹窗（iOS 引导，不跳外部网页）
+function showIosGuide(title, html) {
+  $("iosGuideTitle").textContent = title;
+  $("iosGuideBody").innerHTML = html;
+  $("iosGuide").classList.remove("hidden");
+}
+function closeIosGuide() { $("iosGuide").classList.add("hidden"); }
+
+const IOS_INSTALL_GUIDE = `
+<h4>一键自动安装（推荐）</h4>
+<p>点「一键自动安装运行时」，程序会在后台下载官方 vphone-windows 安装器（约 80 MB）并静默安装，<b>不会</b>在启动时自动运行。</p>
+<h4>手动安装</h4>
+<ol>
+<li>打开官方发布页，下载 <code>vphone-windows-*-setup.exe</code>；</li>
+<li>双击安装，默认装到 <code>%LOCALAPPDATA%\\Programs\\vphone-windows</code>；</li>
+<li>回到本面板点「重新检测」，运行时一栏显示「已就绪」即可。</li>
+</ol>
+<h4>这套机制说明</h4>
+<p>手机盒子<b>不内置</b>任何 iOS 固件，也不分发 Apple 文件；运行时只是调用外部命令行工具。
+安装运行时后还需自行制作固件（约 13.5 GB），见「固件制作说明」。</p>`;
+
+const IOS_DOCS_GUIDE = `
+<h4>固件是什么</h4>
+<p>固件是一个 <code>phone</code> 目录，必须包含 <code>Disk.img</code> 等文件（约 13.5 GB）。
+本盒子只负责探测并调用它，不提供、不分发固件。</p>
+<h4>怎么获得</h4>
+<ol>
+<li>按官方运行时自带的制作工具，在自己的 Windows 上生成本地固件目录；</li>
+<li>生成完成后，回到本面板点「选择固件目录」，选中那个 <code>phone</code> 文件夹；</li>
+<li>面板「固件目录」一栏显示路径即接入成功，再点「启动 iOS」。</li>
+</ol>
+<h4>能力边界</h4>
+<p>这是外部运行时方案，启动较慢（首次约 10 分钟）；部分依赖特定系统服务的 App 可能受限。
+手机盒子不打包固件、不自动下载固件。</p>`;
+
 function initIosButtons() {
   $("btnIosStart").onclick = async () => {
     const r = await window.sim.iosStart();
@@ -717,8 +762,15 @@ function initIosButtons() {
     if (!r.ok) toast(r.msg || "已取消");
     else { toast("固件目录已接入"); renderIosPanel(); }
   };
-  $("btnIosInstall").onclick = async () => { await window.sim.iosOpenInstall(); toast("已打开安装指引页面"); };
-  $("btnIosDocs").onclick = async () => { await window.sim.iosOpenDocs(); toast("已打开制作教程"); };
+  $("btnIosAutoInstall").onclick = async () => {
+    const r = await window.sim.iosAutoInstall();
+    toast(r.ok ? r.msg : ("安装启动失败：" + r.msg));
+  };
+  $("btnIosInstall").onclick = () => showIosGuide("运行时安装说明", IOS_INSTALL_GUIDE);
+  $("btnIosDocs").onclick = () => showIosGuide("固件制作说明", IOS_DOCS_GUIDE);
+  $("iosGuideClose").onclick = closeIosGuide;
+  $("iosGuideOk").onclick = closeIosGuide;
+  $("iosGuide").onclick = (e) => { if (e.target === $("iosGuide")) closeIosGuide(); };
 }
 
 function setNpRow(dotId, valId, ok, text) {

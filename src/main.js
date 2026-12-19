@@ -531,6 +531,17 @@ ipcMain.handle("ios-open-docs", async () => {
   return { ok: true };
 });
 
+// 一键自动安装运行时：后台执行脚本，不阻塞界面（仅按钮点击时调用，启动时不自动跑）
+ipcMain.handle("ios-auto-install", async () => {
+  const script = path.join(__dirname, "..", "tools", "install-ios-runtime.ps1");
+  if (!fs.existsSync(script)) return { ok: false, msg: "安装脚本不存在" };
+  const p = spawn("powershell.exe", [
+    "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script,
+  ], { detached: true, stdio: "ignore", windowsHide: true });
+  p.unref();
+  return { ok: true, msg: "已启动安装，约 80 MB，请稍候在 iOS 面板点「重新检测」" };
+});
+
 ipcMain.handle("ios-pick-phone", async () => {
   const win = BrowserWindow.getAllWindows()[0];
   const res = await dialog.showOpenDialog(win, {

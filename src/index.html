@@ -87,7 +87,7 @@
         </div>
         <p class="muted small" style="line-height:1.6;margin:8px 0">
           本盒子<b>不含 iOS 固件</b>（约 13.5 GB），也不分发任何 Apple 文件。
-          固件由你自行制作后，在下方选择目录接入；运行时缺失时可一键打开安装指引。
+          固件由你自行制作后，在下方选择目录接入；运行时可点「一键自动安装」，或看应用内说明。
         </p>
         <div class="np-row"><span id="iosDotRt" class="np-dot warn"></span><span class="np-k">运行时</span><span id="iosRt" class="np-v">—</span></div>
         <div class="np-row"><span id="iosDotFw" class="np-dot warn"></span><span class="np-k">固件目录</span><span id="iosFw" class="np-v">—</span></div>
@@ -97,8 +97,11 @@
         </div>
         <div class="np-actions">
           <button id="btnIosPick" class="ghost-btn np-btn">选择固件目录</button>
-          <button id="btnIosInstall" class="ghost-btn np-btn">一键安装指引</button>
-          <button id="btnIosDocs" class="ghost-btn np-btn">制作教程</button>
+          <button id="btnIosAutoInstall" class="primary-btn np-btn">一键自动安装运行时</button>
+        </div>
+        <div class="np-actions">
+          <button id="btnIosInstall" class="ghost-btn np-btn">安装说明</button>
+          <button id="btnIosDocs" class="ghost-btn np-btn">固件制作说明</button>
         </div>
         <div class="np-readout" id="iosReadout">状态：未启动</div>
       </div>
@@ -296,6 +299,13 @@
   </main>
 </div>
 <div id="toast" class="toast hidden"></div>
+<div id="iosGuide" class="modal-mask hidden">
+  <div class="modal-box">
+    <div class="modal-head"><span id="iosGuideTitle">说明</span><button id="iosGuideClose" class="modal-x">✕</button></div>
+    <div id="iosGuideBody" class="modal-body"></div>
+    <div class="modal-foot"><button id="iosGuideOk" class="primary-btn np-btn">知道了</button></div>
+  </div>
+</div>
 <button class="immersive-exit" id="btnExitImmersive" title="Esc 退出">✕ 退出沉浸（Esc）</button>
 <script src="mapping.js"></script>
 <script src="renderer.js"></script>
