@@ -140,6 +140,47 @@ function applyDevice() {
 // ---------- 沉浸模式 ----------
 let immersive = false;
 
+// ── 原生模式沉浸：模拟器分辨率动态适配窗口比例 ──
+// 普通模式保持设备预设分辨率；沉浸时按窗口宽高比重设分辨率，
+// 让画面原生比例 == 窗口比例 → 铺满、不变形、点击坐标准。
+let immersiveResizeTimer = null;
+let immersiveBaseProfile = null; // 进入沉浸前的 {w,h,dpi}，退出时恢复
+
+function applyImmersiveResolution() {
+  if (!immersive || runMode !== "native") return;
+  try {
+    const wrap = $("deviceWrap");
+    const wpx = wrap.clientWidth, hpx = wrap.clientHeight;
+    if (!wpx || !hpx) return;
+    const dpr = Math.min(currentDevice.dpr || 2, 2);
+    // 目标像素：以窗口 CSS 尺寸 × dpr 为基准，clamp 到合理范围并取偶数
+    let w = Math.round(wpx * dpr / 2) * 2;
+    let h = Math.round(hpx * dpr / 2) * 2;
+    w = Math.max(400, Math.min(1600, w));
+    h = Math.max(400, Math.min(1600, h));
+    const density = Math.round(160 * dpr * (w / (currentDevice.w * dpr || 1)));
+    window.sim.nativeApplyProfile(w, h, Math.max(120, Math.min(480, density)))
+      .then((r) => {
+        if (r && r.ok) {
+          // 分辨率变了 → 刷新帧尺寸缓存，否则点击坐标按旧尺寸算会错位
+          setTimeout(() => {
+            window.sim.nativeFrameSize().then(f => {
+              if (f && f.w && f.h) { frameSizeCache = f; drawMapGuide(); updateMapReadout(); }
+            }).catch(() => {});
+          }, 600);
+        }
+      })
+      .catch(() => {});
+  } catch {}
+}
+
+function restoreImmersiveResolution() {
+  if (!immersiveBaseProfile) return;
+  const { w, h, dpi } = immersiveBaseProfile;
+  window.sim.nativeApplyProfile(w, h, dpi).catch(() => {});
+  immersiveBaseProfile = null;
+}
+
 // 沉浸模式：网页内容 #app 默认有 max-width(760/820px)，窗口拉宽时两边留白、
 // 感觉「宽度无法再放大」。沉浸时注入样式取消上限，让内容随窗口铺满。
 function applyImmersiveWebWidth(on) {
@@ -167,6 +208,17 @@ function setImmersive(on) {
   if (runMode !== "native") {
     const st = $("nativeStatus"); if (st) st.classList.add("hidden");
     applyImmersiveWebWidth(immersive);
+  } else {
+    if (immersive) {
+      // 记录进入沉浸前的设备预设分辨率，供退出时恢复
+      const dpr = Math.min(currentDevice.dpr || 2, 2);
+      immersiveBaseProfile = {
+        w: Math.round(currentDevice.w * dpr),
+        h: Math.round(currentDevice.h * dpr),
+        dpi: Math.round(160 * currentDevice.dpr),
+      };
+      applyImmersiveResolution();
+    } else restoreImmersiveResolution();
   }
   fitDevice();
   toast(immersive ? "沉浸模式：屏幕铺满窗口，Esc 退出" : "已退出沉浸模式");
@@ -573,6 +625,7 @@ function setRunMode(mode) {
   $("nativeFrame").classList.toggle("hidden", !(nativeOn || iosOn));
   if (!nativeOn) {
     window.sim.nativeFrameOff().catch(() => {});
+    if (immersive) restoreImmersiveResolution();
     if (loadedInfo && !iosOn) loadIntoFrame();
     const st = $("nativeStatus"); if (st) st.classList.add("hidden");
     // 映射框/准星是原生模式专用叠加层，切回 Web/iOS 必须清掉（否则绿框残留）
@@ -947,7 +1000,14 @@ let frameSizeCache = null;
       }
     }).catch(() => {});
   });
-  window.addEventListener("resize", () => { drawMapGuide(); updateMapReadout(); });
+  window.addEventListener("resize", () => {
+    drawMapGuide(); updateMapReadout();
+    // 原生沉浸：窗口变化时动态重设模拟器分辨率（节流，避免频繁 adb 调用）
+    if (immersive && runMode === "native") {
+      clearTimeout(immersiveResizeTimer);
+      immersiveResizeTimer = setTimeout(applyImmersiveResolution, 400);
+    }
+  });
   initMapControls();
 })();
 
