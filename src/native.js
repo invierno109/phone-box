@@ -47,8 +47,20 @@ const AVD_NAME = "phonebox";
 // 兼容旧品牌时期创建的 AVD：优先用新名，没有则回退旧名，避免用户重下环境
 const AVD_LEGACY_NAMES = ["androidbox"];
 
+// 手表 AVD（Wear OS 5 / API 34 / x86_64）；手机与手表两套 AVD 共存
+const WATCH_AVD_NAME = "phonebox_watch";
+const WATCH_SYSTEM_IMAGE_PKG = "system-images;android-34;android-wear;x86_64";
+let mode = "phone"; // "phone" | "watch"，由 setMode 切换
+
+function setMode(next) { mode = next === "watch" ? "watch" : "phone"; }
+function getMode() { return mode; }
+
 function resolveAvdName() {
   const avdHome = path.join(os.homedir(), ".android", "avd");
+  if (mode === "watch") {
+    if (fs.existsSync(path.join(avdHome, WATCH_AVD_NAME + ".avd"))) return WATCH_AVD_NAME;
+    return WATCH_AVD_NAME;
+  }
   if (fs.existsSync(path.join(avdHome, AVD_NAME + ".avd"))) return AVD_NAME;
   for (const legacy of AVD_LEGACY_NAMES) {
     if (fs.existsSync(path.join(avdHome, legacy + ".avd"))) return legacy;
@@ -111,11 +123,13 @@ function detectVirtualization() {
 }
 
 function detectComponents() {
-  if (!PATHS) return { emulator: false, systemImage: false, adb: false };
+  if (!PATHS) return { emulator: false, systemImage: false, adb: false, watchImage: false };
+  const watchImg = path.join(SDK, "system-images", "android-34", "android-wear", "x86_64");
   return {
     emulator: fs.existsSync(PATHS.emulator),
     systemImage: fs.existsSync(PATHS.systemImage),
     adb: fs.existsSync(PATHS.adb),
+    watchImage: fs.existsSync(watchImg),
   };
 }
 
@@ -161,8 +175,20 @@ let emuProc = null;
 
 function emulatorSerial() {
   const out = run(PATHS.adb, ["devices"], { timeout: 15000 });
-  const m = /emulator-\d+\s+device/.exec(out);
-  return m ? m[0].split(/\s+/)[0] : null;
+  const lines = out.split(/\r?\n/).filter(l => /emulator-\d+\s+device/.test(l));
+  if (!lines.length) return null;
+  // 手机/手表模拟器可能同时在线：按 AVD 模式选对应设备
+  // 手表型号含 gwear / wear；手机型号含 gphone / sdk_gphone
+  const wantWatch = mode === "watch";
+  for (const l of lines) {
+    const serial = l.split(/\s+/)[0];
+    let model = "";
+    try { model = run(PATHS.adb, ["-s", serial, "shell", "getprop", "ro.product.model"], { timeout: 8000 }).trim(); } catch {}
+    const isWatch = /gwear|wear/i.test(model);
+    if (isWatch === wantWatch) return serial;
+  }
+  // 没找到匹配型号时回退第一个（兼容旧 AVD 型号识别失败）
+  return lines[0].split(/\s+/)[0];
 }
 
 function isEmulatorRunning() {
@@ -430,6 +456,7 @@ function frameSize() {
 
 module.exports = {
   SDK, PATHS, AVD_NAME, SYSTEM_IMAGE_PKG,
+  WATCH_AVD_NAME, WATCH_SYSTEM_IMAGE_PKG, setMode, getMode,
   probe, detectVirtualization, detectComponents, detectAvd,
   startEmulator, stopEmulator, waitBoot, isEmulatorRunning, emulatorSerial,
   installAndLaunch, createAvd, adb,

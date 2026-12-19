@@ -766,6 +766,24 @@ function initIosButtons() {
     const r = await window.sim.iosAutoInstall();
     toast(r.ok ? r.msg : ("安装启动失败：" + r.msg));
   };
+  // 原生模式：手机 / 手表 AVD 切换
+  const setNativeMode = async (m) => {
+    if (nativeMode === m) return;
+    nativeMode = m;
+    const r = await window.sim.nativeSetMode(m);
+    $("btnNativeModePhone").classList.toggle("active", m === "phone");
+    $("btnNativeModeWatch").classList.toggle("active", m === "watch");
+    $("btnNativeStart").textContent = m === "watch" ? "启动手表模拟器" : "启动 Android 模拟器";
+    toast(r.ok ? (m === "watch" ? "已切换到手表（Wear OS），首次需下载 4.2 GB 镜像" : "已切换到手机模式") : "切换失败：" + r.msg);
+    renderNativePanel();
+  };
+  $("btnNativeModePhone").onclick = () => setNativeMode("phone");
+  $("btnNativeModeWatch").onclick = () => setNativeMode("watch");
+  $("btnNativeSetupWatch").onclick = async () => {
+    const r = await window.sim.nativeSetupWatch();
+    toast(r.ok ? r.msg : ("手表 AVD 创建失败：" + r.msg));
+    renderNativePanel();
+  };
   $("btnIosInstall").onclick = () => showIosGuide("运行时安装说明", IOS_INSTALL_GUIDE);
   $("btnIosDocs").onclick = () => showIosGuide("固件制作说明", IOS_DOCS_GUIDE);
   $("iosGuideClose").onclick = closeIosGuide;
@@ -779,16 +797,22 @@ function setNpRow(dotId, valId, ok, text) {
   if (val) val.textContent = text;
 }
 
+let nativeMode = "phone"; // "phone" | "watch"
+
 async function renderNativePanel() {
   const p = await window.sim.nativeProbe();
   const c = p.components || {};
+  const isWatch = nativeMode === "watch";
+  const imgOk = isWatch ? !!c.watchImage : !!c.systemImage;
+  const avdOk = !!(p.avd && p.avd.exists && String(p.avd.name).includes(isWatch ? "watch" : "phonebox"));
   const vOk = !!(p.virtualization && p.virtualization.available);
   setNpRow("npDotVirt", "npVirt", vOk,
     vOk ? ("可用（" + p.virtualization.accel + "）") : (p.virtualization.hint || "不可用"));
   setNpRow("npDotEmu", "npEmu", !!c.emulator, c.emulator ? "已安装" : "缺失");
-  setNpRow("npDotImg", "npImg", !!c.systemImage, c.systemImage ? "Android 14 (google_apis)" : "缺失");
-  setNpRow("npDotAvd", "npAvd", !!(p.avd && p.avd.exists),
-    (p.avd && p.avd.exists) ? p.avd.name : "未创建（启动时自动创建）");
+  setNpRow("npDotImg", "npImg", imgOk,
+    imgOk ? (isWatch ? "Wear OS 5 (API 34)" : "Android 14 (google_apis)") : "缺失");
+  setNpRow("npDotAvd", "npAvd", avdOk,
+    (p.avd && p.avd.exists) ? p.avd.name : "未创建（点「手表 AVD」或启动时自动创建）");
   let perf = null;
   try { perf = await window.sim.nativePerf(); } catch {}
   setNpRow("npDotSlim", "npSlim", !!(perf && perf.slim && perf.slim.exists && perf.slim.on === 0),
@@ -801,8 +825,9 @@ async function renderNativePanel() {
   }
   const badge = $("npBadge");
   if (badge) {
-    badge.textContent = p.ready ? "就绪" : "待配置";
-    badge.className = "np-badge " + (p.ready ? "ok" : "warn");
+    const ready = vOk && !!c.emulator && imgOk && avdOk;
+    badge.textContent = ready ? "就绪" : "待配置";
+    badge.className = "np-badge " + (ready ? "ok" : "warn");
   }
 }
 

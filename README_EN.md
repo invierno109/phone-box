@@ -116,6 +116,17 @@ Runs **arbitrary native APKs** with a real Dalvik/ART, system services and notif
 Implementation notes and the pitfalls hit along the way:
 [**Native Mode Technical Plan**](docs/native-mode-plan.md).
 
+### Mode B2: Watch native mode (Wear OS, implemented ✅)
+
+The native-mode panel switches between **Phone / Watch**. Watch mode uses the official
+**Wear OS 5 (API 34)** image with a round AVD (384×384) and can install real watch APKs
+(`android.hardware.type.watch`).
+
+- The watch image is ~**4.2 GB**; download it once via "Download image"
+- "Watch AVD" creates the virtual device; switching back to phone stops the watch emulator
+- Phone and watch AVDs coexist; the right one is auto-detected per mode
+- The watch screen sleeps by default — wake it with input if it looks black
+
 ### Mode C: iOS / HarmonyOS package preview (implemented ✅)
 
 - Drop `.ipa` / `.hap` / `.hsp`: WebView pages inside the package (IPA `www`/`public`, HAP `resources/rawfile`) are previewed by the same local HTTP server
@@ -174,6 +185,7 @@ npm run test:e2e   # end-to-end (start the app with --remote-debugging-port=9333
 - [x] IPA / HAP WebView preview
 - [x] Decoupled iOS runtime detection (external install, no bundled firmware)
 - [x] Watch device form factors (square / round, strap and dial shell)
+- [x] Watch native mode (Wear OS 5 image + round AVD, runs real watch APKs)
 
 ## FAQ
 

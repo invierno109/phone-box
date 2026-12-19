@@ -435,11 +435,43 @@ function nativeWin(evt) { return BrowserWindow.fromWebContents(evt.sender); }
 
 ipcMain.handle("native-probe", async () => native.probe());
 
+// 切换手机/手表 AVD 模式（切换前会停止当前模拟器）
+ipcMain.handle("native-set-mode", async (_evt, next) => {
+  const cur = native.getMode();
+  if (cur !== next && native.isEmulatorRunning()) {
+    stopNativeFrames();
+    stopNotificationRelay();
+    native.stopEmulator();
+  }
+  native.setMode(next);
+  return { ok: true, mode: native.getMode(), probe: native.probe() };
+});
+
+// 下载手表系统镜像 + 创建手表 AVD（后台执行）
+ipcMain.handle("native-setup-watch", async () => {
+  const cp = require("child_process");
+  try {
+    const env = Object.assign({}, process.env, { ANDROID_HOME: native.SDK, ANDROID_SDK_ROOT: native.SDK, JAVA_HOME: process.env.JAVA_HOME || "E:\\Java\\jdk-21" });
+    const avdHome = path.join(os.homedir(), ".android", "avd");
+    const avdIni = path.join(avdHome, native.WATCH_AVD_NAME + ".avd", "config.ini");
+    if (!fs.existsSync(avdIni)) {
+      cp.execFile(native.PATHS.avdmanager, ["create", "avd", "-n", native.WATCH_AVD_NAME,
+        "-k", native.WATCH_SYSTEM_IMAGE_PKG, "-d", "wearos_small_round", "--force"],
+        { env, timeout: 120000, input: "no\n" });
+    }
+    return { ok: true, msg: "手表 AVD 已就绪" };
+  } catch (e) {
+    return { ok: false, msg: "创建手表 AVD 失败：" + (e.message || String(e)).slice(0, 200) };
+  }
+});
+
 ipcMain.handle("native-start", async (evt) => {
   const win = nativeWin(evt);
   const probe = native.probe();
-  if (!probe.components.emulator || !probe.components.systemImage) {
-    return { ok: false, msg: "缺少 Android SDK 组件（emulator / 系统镜像）" };
+  const isWatch = native.getMode() === "watch";
+  const imgOk = isWatch ? probe.components.watchImage : probe.components.systemImage;
+  if (!probe.components.emulator || !imgOk) {
+    return { ok: false, msg: isWatch ? "缺少手表系统镜像（Wear OS 5 / API 34），请先点「下载手表镜像」" : "缺少 Android SDK 组件（emulator / 系统镜像）" };
   }
   if (!probe.virtualization.available) {
     return { ok: false, msg: "CPU 虚拟化不可用：" + probe.virtualization.hint };
@@ -608,7 +640,9 @@ ipcMain.handle("native-install-sdk", async () => {
     const cp = require("child_process");
     const bat = p.sdkmanager;
     if (!require("fs").existsSync(bat)) return { ok: false, msg: "缺少 sdkmanager" };
-    cp.spawn(bat, ["emulator", native.SYSTEM_IMAGE_PKG], {
+    const isWatch = native.getMode() === "watch";
+    const pkg = isWatch ? native.WATCH_SYSTEM_IMAGE_PKG : native.SYSTEM_IMAGE_PKG;
+    cp.spawn(bat, ["emulator", pkg], {
       detached: true, stdio: "ignore",
       env: Object.assign({}, process.env, {
         JAVA_HOME: process.env.JAVA_HOME || "E:\\Java\\jdk-21",
