@@ -1,7 +1,7 @@
 {
   "name": "phone-box",
   "version": "1.0.0",
-  "description": "手机盒子 PhoneBox · 在电脑上直接运行手机应用的桌面工具：双击 APK 秒开 WebView 模式，原生模式（官方 Android Emulator）跑任意原生应用，内置手机/手表（Wear OS）设备形态与沉浸式屏幕，支持 iOS/鸿蒙包网页预览，可作 CSCS 等抽题练习类应用的本地运行器",
+  "description": "手机盒子 PhoneBox · 在电脑上直接运行手机应用的桌面工具：双击 APK 秒开 WebView 模式，原生模式（官方 Android Emulator）跑任意原生应用，内置手机/手表（Wear OS）设备形态与沉浸式屏幕，支持 iOS/鸿蒙包网页预览",
   "keywords": [
     "android",
     "apk",
@@ -18,8 +18,6 @@
     "desktop-app",
     "windows",
     "file-association",
-    "cscs",
-    "quiz",
     "phonebox"
   ],
   "main": "src/main.js",
