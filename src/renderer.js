@@ -375,7 +375,8 @@ function rememberTab(id, info, port) {
 
 async function loadApkViaDialog() {
   const res = await window.sim.pickApk();
-  if (!res || !res.ok) return;
+  if (!res) return;
+  if (!res.ok) { if (res.msg) toast(res.msg); return; }
   loadedPort = res.port;
   renderApkInfo(res.info);
   $("stPort").textContent = "127.0.0.1:" + res.port;
@@ -534,7 +535,7 @@ function initButtons() {
       $("stPort").textContent = "127.0.0.1:" + res.port;
       rememberTab(res.id, res.info, res.port);
       loadIntoFrame();
-    }
+    } else if (res && res.msg) toast(res.msg);
   });
 }
 
@@ -995,6 +996,7 @@ let frameSizeCache = null;
 (function initGameInput() {
   const img = $("nativeFrame");
   if (!img) return;
+  let down = null;
 
   const toDevice = async (ev) => {
     const r = img.getBoundingClientRect();

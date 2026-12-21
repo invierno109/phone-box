@@ -15,7 +15,18 @@
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
-const { execFileSync, spawn, execSync } = require("child_process");
+const { execFileSync, execFile, spawn } = require("child_process");
+
+// Windows 安全更新后（CVE-2024-27980），Node ≥ 22 直接 spawn .bat/.cmd 会抛 EINVAL，
+// 必须显式经 cmd.exe /c 转发。所有 SDK 批处理调用统一走这里。
+function toCmd(cmd, args) {
+  return /\.bat$|\.cmd$/i.test(cmd) ? ["cmd.exe", ["/c", cmd, ...args]] : [cmd, args];
+}
+function sdkEnv(extra) {
+  return Object.assign({}, process.env, {
+    ANDROID_HOME: SDK, ANDROID_SDK_ROOT: SDK, JAVA_HOME: ANDROID_JAVA_HOME,
+  }, extra || {});
+}
 
 // ────────────────────────── SDK 路径探测 ──────────────────────────
 function findSdkRoot() {
@@ -72,13 +83,12 @@ const ANDROID_JAVA_HOME = process.env.JAVA_HOME || "E:\\Java\\jdk-21";
 
 // ────────────────────────── 通用工具 ──────────────────────────
 function run(cmd, args, opts = {}) {
+  const [file, argv] = toCmd(cmd, args);
   try {
-    return execFileSync(cmd, args, {
+    return execFileSync(file, argv, {
       encoding: "utf8", timeout: opts.timeout || 60000,
       input: opts.input !== undefined ? opts.input : "no\n",
-      env: Object.assign({}, process.env, {
-        ANDROID_HOME: SDK, ANDROID_SDK_ROOT: SDK, JAVA_HOME: ANDROID_JAVA_HOME,
-      }),
+      env: sdkEnv(),
       stdio: opts.stdio || "pipe",
     });
   } catch (e) {
@@ -97,8 +107,25 @@ function adb(args, opts = {}) {
   }
 }
 
+/** 异步调用（不阻塞主进程事件循环），批处理自动经 cmd.exe */
+function runAsync(cmd, args, timeoutMs = 60000) {
+  return new Promise((resolve) => {
+    const [file, argv] = toCmd(cmd, args);
+    try {
+      execFile(file, argv, { timeout: timeoutMs, env: sdkEnv(), windowsHide: true },
+        (err, stdout, stderr) => resolve({
+          ok: !err,
+          out: String(stdout || "").trim(),
+          err: String((stderr || "") + (err && err.message ? err.message : "")).trim(),
+        }));
+    } catch (e) { resolve({ ok: false, out: "", err: e.message }); }
+  });
+}
+
 // ────────────────────────── 环境检测 ──────────────────────────
+let virtCache = null; // { at, result }，-accel-check 要跑模拟器进程（秒级），缓存 60s
 function detectVirtualization() {
+  if (virtCache && Date.now() - virtCache.at < 60000) return virtCache.result;
   // 用 emulator 自带的 -accel-check（最权威，直接问 WHPX/Hyper-V）
   if (!PATHS || !fs.existsSync(PATHS.emulator)) {
     return { available: false, reason: "未安装 Android Emulator", detail: "缺少 emulator 组件" };
@@ -112,14 +139,16 @@ function detectVirtualization() {
   const usable = /is installed and usable|accel:\s*1/i.test(out);
   const whpx = /WHPX/i.test(out);
   const haxm = /HAXM/i.test(out);
-  return {
+  const result = {
     available: usable,
-    accel: usable ? "WHPX" : "无",
+    accel: usable ? (whpx ? "WHPX" : "HAXM") : "无",
     detail: out.split("\n").map(s => s.trim()).filter(Boolean).slice(0, 4).join(" · "),
     hint: usable
       ? `硬件加速可用（${whpx ? "WHPX" : "HAXM"}）`
       : "CPU 虚拟化未启用或被占用。请在 BIOS 开启 Intel VT-x / AMD-V；Windows 11 还需启用「虚拟机平台」。",
   };
+  virtCache = { at: Date.now(), result };
+  return result;
 }
 
 function detectComponents() {
@@ -173,34 +202,55 @@ function probe() {
 // ────────────────────────── AVD 生命周期 ──────────────────────────
 let emuProc = null;
 
+// 序列号缓存：抓帧循环每秒多次调用 emulatorSerial，每次都要跑
+// adb devices + 逐台 getprop（Windows 进程创建开销大）。缓存 3 秒。
+let serialCache = { at: 0, mode: null, serial: null };
+
 function emulatorSerial() {
-  const out = run(PATHS.adb, ["devices"], { timeout: 15000 });
-  const lines = out.split(/\r?\n/).filter(l => /emulator-\d+\s+device/.test(l));
-  if (!lines.length) return null;
-  // 手机/手表模拟器可能同时在线：按 AVD 模式选对应设备
-  // 手表型号含 gwear / wear；手机型号含 gphone / sdk_gphone
-  const wantWatch = mode === "watch";
-  for (const l of lines) {
-    const serial = l.split(/\s+/)[0];
-    let model = "";
-    try { model = run(PATHS.adb, ["-s", serial, "shell", "getprop", "ro.product.model"], { timeout: 8000 }).trim(); } catch {}
-    const isWatch = /gwear|wear/i.test(model);
-    if (isWatch === wantWatch) return serial;
-  }
-  // 没找到匹配型号时回退第一个（兼容旧 AVD 型号识别失败）
-  return lines[0].split(/\s+/)[0];
+  if (serialCache.mode === mode && Date.now() - serialCache.at < 3000) return serialCache.serial;
+  const scan = () => {
+    const out = run(PATHS.adb, ["devices"], { timeout: 15000 });
+    const lines = out.split(/\r?\n/).filter(l => /emulator-\d+\s+device/.test(l));
+    if (!lines.length) return null;
+    // 手机/手表模拟器可能同时在线：按 AVD 模式选对应设备
+    // 手表型号含 gwear / wear；手机型号含 gphone / sdk_gphone
+    const wantWatch = mode === "watch";
+    for (const l of lines) {
+      const serial = l.split(/\s+/)[0];
+      let model = "";
+      try { model = run(PATHS.adb, ["-s", serial, "shell", "getprop", "ro.product.model"], { timeout: 8000 }).trim(); } catch {}
+      const isWatch = /gwear|wear/i.test(model);
+      if (isWatch === wantWatch) return serial;
+    }
+    // 没找到匹配型号时回退第一个（兼容旧 AVD 型号识别失败）
+    return lines[0].split(/\s+/)[0];
+  };
+  const serial = PATHS ? scan() : null;
+  serialCache = { at: Date.now(), mode, serial };
+  return serial;
 }
 
 function isEmulatorRunning() {
   return !!emulatorSerial();
 }
 
-function createAvd() {
-  if (!PATHS || !fs.existsSync(PATHS.avdmanager)) return { ok: false, msg: "缺少 avdmanager" };
-  const out = run(PATHS.avdmanager, ["create", "avd", "-n", AVD_NAME, "-k", SYSTEM_IMAGE_PKG, "-d", "pixel_6", "--force"], { timeout: 120000 });
+async function createAvd(forceMode) {
+  if (!PATHS || !fs.existsSync(PATHS.avdmanager)) return { ok: false, out: "缺少 avdmanager" };
+  // 按传入模式（或当前模式）选 AVD 名 / 系统镜像 / 设备形状（手表用圆形表盘设备）
+  const isWatch = (forceMode || mode) === "watch";
+  const name = isWatch ? WATCH_AVD_NAME : AVD_NAME;
+  const pkg = isWatch ? WATCH_SYSTEM_IMAGE_PKG : SYSTEM_IMAGE_PKG;
+  const device = isWatch ? "wearos_small_round" : "pixel_6";
+  const r = await runAsync(PATHS.avdmanager, ["create", "avd", "-n", name, "-k", pkg, "-d", device, "--force"], 120000);
+  const text = String(r.out || "") + String(r.err || "");
+  // 经 cmd.exe 转发后失败会真实反映在输出里：镜像缺失时 avdmanager 会报 Error，
+  // 这里没有 "Created" 字样即视为失败，不再假成功
+  if (!/created avd|already exists/i.test(text)) {
+    return { ok: false, out: (text.trim() || "avdmanager 无输出（可能缺少系统镜像）").slice(0, 300) };
+  }
   // P5：新建 AVD 后立即关掉传感器硬件定义
   const slim = slimAvd();
-  return { ok: true, out: String(out).trim(), slim };
+  return { ok: true, out: text.trim(), slim };
 }
 
 /** 启动 emulator（无窗口模式，窗口由 Electron 承载） */
@@ -227,35 +277,36 @@ function startEmulator() {
   return { ok: true, msg: "emulator 启动中", pid: emuProc.pid };
 }
 
-/** 等待 Android 启动完成 */
-function waitBoot(timeoutMs = 180000) {
+/** 等待 Android 启动完成（异步，不阻塞主进程事件循环） */
+async function waitBoot(timeoutMs = 180000) {
   const t0 = Date.now();
   let serial = null;
   // 等 adb 设备上线：startEmulator 只是 spawn 进程，设备要几秒后才连上。
   // 旧实现开头就检查、没有则直接失败 → 竞态导致「emulator 未连接」假失败。
   while (Date.now() - t0 < timeoutMs) {
+    serialCache = { at: 0, mode, serial: null }; // 强制重新扫描
     serial = emulatorSerial();
     if (serial) break;
-    sleepSync(2000);
+    await delay(2000);
   }
   if (!serial) return { ok: false, msg: "emulator 未连接（等待设备上线超时）" };
   while (Date.now() - t0 < timeoutMs) {
-    const r = adb(["-s", serial, "shell", "getprop", "sys.boot_completed"], { timeout: 10000 });
-    if (r.ok && r.out.trim() === "1") return { ok: true, serial };
-    sleepSync(2000);
+    const r = await runAsync(PATHS.adb, ["-s", serial, "shell", "getprop", "sys.boot_completed"], 10000);
+    if (r.ok && r.out === "1") return { ok: true, serial };
+    await delay(2000);
   }
   return { ok: false, msg: "等待启动超时" };
 }
 
-/** 同步睡眠（不依赖 cmd.exe timeout，避免非交互环境报错） */
-function sleepSync(ms) {
-  try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); }
-  catch { execSync("timeout /t " + Math.ceil(ms / 1000) + " /nobreak >nul 2>&1", { shell: "cmd.exe" }); }
-}
+function delay(ms) { return new Promise(r => setTimeout(r, ms)); }
 
 function stopEmulator() {
   if (!PATHS) return { ok: false };
-  adb(["emu", "kill"], { timeout: 15000 });
+  // 手机+手表可能同时在线：只杀当前模式的设备，不盲杀第一个
+  const serial = emulatorSerial();
+  if (serial) adb(["-s", serial, "emu", "kill"], { timeout: 15000 });
+  else adb(["emu", "kill"], { timeout: 15000 });
+  serialCache = { at: 0, mode, serial: null };
   if (emuProc) { try { emuProc.kill(); } catch {} emuProc = null; }
   return { ok: true };
 }
@@ -459,7 +510,7 @@ module.exports = {
   WATCH_AVD_NAME, WATCH_SYSTEM_IMAGE_PKG, setMode, getMode,
   probe, detectVirtualization, detectComponents, detectAvd,
   startEmulator, stopEmulator, waitBoot, isEmulatorRunning, emulatorSerial,
-  installAndLaunch, createAvd, adb,
+  installAndLaunch, createAvd, adb, runAsync,
   captureScreen, setScreenSize, listPackages,
   readNotifications, applyDeviceProfile,
   slimAvd, slimStatus,

@@ -13,6 +13,7 @@ tmp/
 *.log
 
 # 打包产物
+PhoneBox/
 *.exe
 *.asar
 *.blockmap

@@ -67,6 +67,19 @@ check("通用服务支持任意 root", /ctx\.root/.test(main) && /entryHtml/.tes
 check("平台与边界标注", /iPlatform/.test(renderer) && /仅能静态查看/.test(renderer));
 check("Web 资源探测模块", /detectIpaWeb/.test(read("src/packages.js")) && /detectHapWeb/.test(read("src/packages.js")));
 
+console.log("\n=== 审查修复回归（2026-12-19）===");
+const nativeSrc = read("src/native.js");
+check("批处理经 cmd.exe 转发（Node22 EINVAL）", /function toCmd/.test(nativeSrc) && /\.bat\$\|\\\.cmd/.test(nativeSrc) && /cmd\.exe/.test(nativeSrc));
+check("main.js spawn 批处理也走 cmd.exe", /cp\.spawn\("cmd\.exe"/.test(main));
+check("createAvd 按手机/手表模式选参数", /createAvd[\s\S]{0,600}wearos_small_round/.test(nativeSrc) && /WATCH_SYSTEM_IMAGE_PKG/.test(nativeSrc));
+check("createAvd 失败真实返回（不再假成功）", /created avd\|already exists/.test(nativeSrc));
+check("waitBoot 异步且主进程 await", /async function waitBoot/.test(nativeSrc) && /await native\.waitBoot\(/.test(main));
+check("投屏 token 进 img 且随机生成", /stream\?t=/.test(main) && /crypto\.randomBytes/.test(main));
+check("投屏关闭时断开活动连接", /lanStreams[\s\S]{0,200}res\.end\(\)/.test(main));
+check("游戏输入 down 变量已声明", /\(function initGameInput\(\)[\s\S]{0,200}let down = null/.test(renderer));
+check("检测缓存（虚拟化/序列号）", /virtCache/.test(nativeSrc) && /serialCache/.test(nativeSrc));
+check("无 sleepSync 同步阻塞残留", !/function sleepSync/.test(nativeSrc) && !/Atomics\.wait/.test(nativeSrc));
+
 const all = [main, preload, renderer, html, css].join("\n");
 
 console.log("\n=== iOS 模式（解耦）+ 改名 ===");

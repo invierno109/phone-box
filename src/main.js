@@ -8,10 +8,26 @@ const path = require("path");
 const fs = require("fs");
 const http = require("http");
 const os = require("os");
+const crypto = require("crypto");
 const { openApk } = require("./apk");
 const { inspectPackage, detectKind } = require("./packages");
 const { spawn } = require("child_process");
 const ios = require("./ios-runtime");
+
+// 轻量设置持久化（userData/settings.json）：目前用于记住 iOS 固件目录
+function readSettings() {
+  try { return JSON.parse(fs.readFileSync(path.join(app.getPath("userData"), "settings.json"), "utf8")); }
+  catch { return {}; }
+}
+function writeSetting(key, value) {
+  try {
+    const s = readSettings();
+    s[key] = value;
+    fs.mkdirSync(app.getPath("userData"), { recursive: true });
+    fs.writeFileSync(path.join(app.getPath("userData"), "settings.json"), JSON.stringify(s, null, 2));
+    return true;
+  } catch { return false; }
+}
 
 const MIME = {
   ".html": "text/html; charset=utf-8",
@@ -22,12 +38,13 @@ const MIME = {
   ".webp": "image/webp", ".gif": "image/gif", ".svg": "image/svg+xml",
   ".woff": "font/woff", ".woff2": "font/woff2", ".ttf": "font/ttf",
   ".mp4": "video/mp4", ".webm": "video/webm", ".mp3": "audio/mpeg",
+  ".mjs": "text/javascript; charset=utf-8", ".wasm": "application/wasm",
+  ".ico": "image/x-icon", ".ogg": "audio/ogg", ".otf": "font/otf",
 };
 
 // 每个标签页有独立的 zip 与本地服务端口，互不干扰
 const sessions = new Map();       // id -> { zip, info, port, server }
 let sessionSeq = 0;
-let server = null;
 let serverPort = 0;
 let currentZip = null;
 let currentInfo = null;
@@ -70,23 +87,14 @@ function makeServer(getCtx) {
   });
 }
 
-function startServer() {
-  return new Promise((resolve) => {
-    server = makeServer(() => currentZip);
-    server.listen(0, "127.0.0.1", () => {
-      serverPort = server.address().port;
-      resolve(serverPort);
-    });
-  });
-}
-
 // ── 局域网投屏（MJPEG over HTTP，手机浏览器零依赖） ──────────
 let lanServer = null;
 let lanPort = 0;
 let lanToken = "";
 let lanWin = null;
+const lanStreams = new Set(); // 活动 /stream 连接，停止投屏时统一切断
 
-function lanHtml() {
+function lanHtml(token) {
   return `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>投屏 · 手机盒子</title>
@@ -95,14 +103,15 @@ body{margin:0;background:#111;color:#eee;font:14px system-ui;display:flex;flex-d
 img{width:100vw;height:100vh;object-fit:contain;display:block}
 #bar{position:fixed;bottom:0;left:0;right:0;background:rgba(0,0,0,.65);padding:6px 10px;font-size:12px;text-align:center}
 </style></head><body>
-<img src="/stream" alt="投屏画面">
+<img src="/stream?t=${encodeURIComponent(token)}" alt="投屏画面">
 <div id="bar">手机盒子 · 实时投屏 · 只读</div>
 </body></html>`;
 }
 
 function startLanServer(win) {
   if (lanServer) return { ok: true, port: lanPort, token: lanToken };
-  lanToken = Math.random().toString(36).slice(2, 10);
+  // 投屏服务绑 0.0.0.0，口令是唯一门槛 —— 必须用密码学随机数
+  lanToken = crypto.randomBytes(9).toString("hex");
   lanWin = win;
   lanServer = http.createServer(async (req, res) => {
     const u = req.url.split("?")[0];
@@ -111,7 +120,7 @@ function startLanServer(win) {
     if (!ok) { res.writeHead(403); res.end("需要访问口令"); return; }
     if (u === "/") {
       res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
-      res.end(lanHtml()); return;
+      res.end(lanHtml(lanToken)); return;
     }
     if (u === "/stream" && lanWin && !lanWin.isDestroyed()) {
       res.writeHead(200, {
@@ -119,15 +128,17 @@ function startLanServer(win) {
         "Cache-Control": "no-store",
       });
       let alive = true;
-      req.on("close", () => { alive = false; });
+      lanStreams.add(res);
+      req.on("close", () => { alive = false; lanStreams.delete(res); });
       const push = async () => {
-        if (!alive || !lanWin || lanWin.isDestroyed()) return;
+        if (!alive || !lanWin || lanWin.isDestroyed()) { lanStreams.delete(res); return; }
         try {
           const img = await lanWin.capturePage();
+          if (!alive) return;
           const buf = img.toJPEG(60);
           res.write("--frame\r\nContent-Type: image/jpeg\r\nContent-Length: " + buf.length + "\r\n\r\n");
           res.write(buf); res.write("\r\n");
-        } catch {}
+        } catch { lanStreams.delete(res); return; }
         if (alive) setTimeout(push, 400);
       };
       push();
@@ -144,8 +155,14 @@ function startLanServer(win) {
 }
 
 function stopLanServer() {
-  if (lanServer) { try { lanServer.close(); } catch {} lanServer = null; }
-  lanPort = 0; lanWin = null;
+  if (lanServer) {
+    // close() 不切断活动连接：先逐个结束，推流循环才会随之停
+    for (const res of lanStreams) { try { res.end(); } catch {} }
+    lanStreams.clear();
+    try { lanServer.close(); } catch {}
+    lanServer = null;
+  }
+  lanPort = 0; lanWin = null; lanToken = "";
 }
 
 function localIPs() {
@@ -167,46 +184,36 @@ ipcMain.handle("lan-info", async () => ({
   ips: lanServer ? localIPs() : [],
 }));
 
-async function loadApk(apkPath) {
-  if (currentZip) { try { currentZip.close(); } catch {} currentZip = null; }
-  const zip = await openApk(apkPath);
-  currentZip = zip;
-  const info = await inspectPackage(apkPath);
-  currentInfo = info;
-  // 图标单独取出（data URL 传给渲染层显示）
-  if (info.iconEntry) {
-    try {
-      const buf = await zip.read(info.iconEntry);
-      const ext = path.extname(info.iconEntry).toLowerCase();
-      info.iconDataUrl = `data:${MIME[ext] || "image/png"};base64,${buf.toString("base64")}`;
-    } catch { info.iconDataUrl = null; }
-  }
-  return info;
-}
-
 // ── 多 APK 标签页 ─────────────────────────────────────────
 async function openSession(apkPath) {
   const zip = await openApk(apkPath);
-  const info = await inspectPackage(apkPath);
-  if (info.iconEntry) {
-    try {
-      const buf = await zip.read(info.iconEntry);
-      const ext = path.extname(info.iconEntry).toLowerCase();
-      info.iconDataUrl = `data:${MIME[ext] || "image/png"};base64,${buf.toString("base64")}`;
-    } catch { info.iconDataUrl = null; }
+  try {
+    const info = await inspectPackage(apkPath);
+    if (info.iconEntry) {
+      try {
+        const buf = await zip.read(info.iconEntry);
+        const ext = path.extname(info.iconEntry).toLowerCase();
+        info.iconDataUrl = `data:${MIME[ext] || "image/png"};base64,${buf.toString("base64")}`;
+      } catch { info.iconDataUrl = null; }
+    }
+    const id = "tab" + (++sessionSeq);
+    const srv = makeServer(() => {
+      const s = sessions.get(id);
+      return s ? { zip: s.zip, root: s.info.webRoot || "assets/public", entryHtml: s.info.entryHtml || "index.html" } : null;
+    });
+    const port = await new Promise((resolve, reject) => {
+      srv.on("error", reject);
+      srv.listen(0, "127.0.0.1", () => resolve(srv.address().port));
+    });
+    sessions.set(id, { id, zip, info, port, server: srv, path: apkPath });
+    // 兼容旧逻辑：当前可用 zip 指向新标签
+    currentZip = zip; currentInfo = info; serverPort = port;
+    return { id, info, port };
+  } catch (e) {
+    // 解析/起服务失败时释放 zip 句柄，不留泄漏
+    try { zip.close(); } catch {}
+    throw e;
   }
-  const id = "tab" + (++sessionSeq);
-  const srv = makeServer(() => {
-    const s = sessions.get(id);
-    return s ? { zip: s.zip, root: s.info.webRoot || "assets/public", entryHtml: s.info.entryHtml || "index.html" } : null;
-  });
-  const port = await new Promise((resolve) => {
-    srv.listen(0, "127.0.0.1", () => resolve(srv.address().port));
-  });
-  sessions.set(id, { id, zip, info, port, server: srv, path: apkPath });
-  // 兼容旧逻辑：当前可用 zip 指向新标签
-  currentZip = zip; currentInfo = info; serverPort = port;
-  return { id, info, port };
 }
 
 function activateSession(id) {
@@ -231,7 +238,10 @@ function closeSession(id) {
   return true;
 }
 
-ipcMain.handle("session-open", async (_e, apkPath) => openSession(apkPath));
+ipcMain.handle("session-open", async (_e, apkPath) => {
+  try { return await openSession(apkPath); }
+  catch (e) { return { ok: false, msg: "无法打开该包：" + String(e && e.message || e).slice(0, 200) }; }
+});
 ipcMain.handle("session-list", async () =>
   [...sessions.values()].map(s => ({ id: s.id, name: s.info.fileName, package: s.info.package, port: s.port })));
 ipcMain.handle("session-activate", async (_e, id) => activateSession(id));
@@ -260,14 +270,18 @@ function createWindow() {
 
 app.whenReady().then(async () => {
   try {
-    await startServer();
+    // 读回上次选择的 iOS 固件目录（若仍有效）
+    const savedPhone = readSettings().iosPhone;
+    if (savedPhone && !process.env.RUNTIME_IOS_PHONE && ios.isPhoneFolder(savedPhone)) {
+      process.env.RUNTIME_IOS_PHONE = savedPhone;
+    }
     const win = createWindow();
     // 打开 APK 的三种来源（按优先级）：
-    //   1. 环境变量 ANDROIDBOX_APK —— 供脚本/文件关联调用
+    //   1. 环境变量 PHONEBOX_APK（兼容旧名 ANDROIDBOX_APK）—— 供脚本/文件关联调用
     //   2. 命令行参数（开发版：electron . path/to/app.apk；
     //      产品版：手机盒子.exe <app目录> path/to/app.apk）
     //   3. 无参数（用户手动选择）
-    const envApk = process.env.ANDROIDBOX_APK;
+    const envApk = process.env.PHONEBOX_APK || process.env.ANDROIDBOX_APK;
     const arg = (envApk && fs.existsSync(envApk) ? envApk : null)
       || process.argv.find(a => /\.apk$/i.test(a) && fs.existsSync(a));
     if (arg && fs.existsSync(arg)) {
@@ -300,13 +314,21 @@ ipcMain.handle("pick-apk", async (evt) => {
     properties: ["openFile"],
   });
   if (res.canceled || !res.filePaths.length) return { ok: false };
-  const sess = await openSession(res.filePaths[0]);
-  return { ok: true, info: sess.info, port: sess.port, id: sess.id };
+  try {
+    const sess = await openSession(res.filePaths[0]);
+    return { ok: true, info: sess.info, port: sess.port, id: sess.id };
+  } catch (e) {
+    return { ok: false, msg: "无法打开该包：" + String(e && e.message || e).slice(0, 200) };
+  }
 });
 
 ipcMain.handle("load-apk-path", async (evt, p) => {
-  const sess = await openSession(p);
-  return { ok: true, info: sess.info, port: sess.port, id: sess.id };
+  try {
+    const sess = await openSession(String(p || ""));
+    return { ok: true, info: sess.info, port: sess.port, id: sess.id };
+  } catch (e) {
+    return { ok: false, msg: "无法打开该包：" + String(e && e.message || e).slice(0, 200) };
+  }
 });
 
 ipcMain.handle("get-current", async () => {
@@ -447,18 +469,13 @@ ipcMain.handle("native-set-mode", async (_evt, next) => {
   return { ok: true, mode: native.getMode(), probe: native.probe() };
 });
 
-// 下载手表系统镜像 + 创建手表 AVD（后台执行）
+// 下载手表系统镜像 + 创建手表 AVD（复用 native.createAvd，含 cmd.exe 转发与真实失败判定）
 ipcMain.handle("native-setup-watch", async () => {
-  const cp = require("child_process");
   try {
-    const env = Object.assign({}, process.env, { ANDROID_HOME: native.SDK, ANDROID_SDK_ROOT: native.SDK, JAVA_HOME: process.env.JAVA_HOME || "E:\\Java\\jdk-21" });
-    const avdHome = path.join(os.homedir(), ".android", "avd");
-    const avdIni = path.join(avdHome, native.WATCH_AVD_NAME + ".avd", "config.ini");
-    if (!fs.existsSync(avdIni)) {
-      cp.execFile(native.PATHS.avdmanager, ["create", "avd", "-n", native.WATCH_AVD_NAME,
-        "-k", native.WATCH_SYSTEM_IMAGE_PKG, "-d", "wearos_small_round", "--force"],
-        { env, timeout: 120000, input: "no\n" });
-    }
+    const avdIni = path.join(os.homedir(), ".android", "avd", native.WATCH_AVD_NAME + ".avd", "config.ini");
+    if (fs.existsSync(avdIni)) return { ok: true, msg: "手表 AVD 已就绪" };
+    const c = await native.createAvd("watch");
+    if (!c.ok) return { ok: false, msg: "创建手表 AVD 失败：" + c.out };
     return { ok: true, msg: "手表 AVD 已就绪" };
   } catch (e) {
     return { ok: false, msg: "创建手表 AVD 失败：" + (e.message || String(e)).slice(0, 200) };
@@ -477,13 +494,13 @@ ipcMain.handle("native-start", async (evt) => {
     return { ok: false, msg: "CPU 虚拟化不可用：" + probe.virtualization.hint };
   }
   if (!probe.avd.exists) {
-    const c = native.createAvd();
+    const c = await native.createAvd();
     if (!c.ok) return { ok: false, msg: "创建 AVD 失败：" + c.out };
   }
   const s = native.startEmulator();
   if (!s.ok) return { ok: false, msg: s.msg };
-  // 等待系统启动（首次约 30~60 秒）
-  const b = native.waitBoot(180000);
+  // 等待系统启动（首次约 30~60 秒，异步不冻结窗口）
+  const b = await native.waitBoot(180000);
   if (!b.ok) return { ok: false, msg: "Android 启动失败：" + b.msg };
   // 降低分辨率以加快屏幕回传
   try { native.setScreenSize(540, 1200); } catch {}
@@ -583,7 +600,8 @@ ipcMain.handle("ios-pick-phone", async () => {
   if (res.canceled || !res.filePaths.length) return { ok: false };
   const dir = res.filePaths[0];
   if (!ios.isPhoneFolder(dir)) return { ok: false, msg: "该目录里没有 Disk.img，不是有效的固件目录" };
-  // 记入环境，下次启动自动使用
+  // 写入设置文件持久化，并在本进程内立即生效（下次启动由 whenReady 读回）
+  writeSetting("iosPhone", dir);
   process.env.RUNTIME_IOS_PHONE = dir;
   return { ok: true, phone: dir };
 });
@@ -642,8 +660,9 @@ ipcMain.handle("native-install-sdk", async () => {
     if (!require("fs").existsSync(bat)) return { ok: false, msg: "缺少 sdkmanager" };
     const isWatch = native.getMode() === "watch";
     const pkg = isWatch ? native.WATCH_SYSTEM_IMAGE_PKG : native.SYSTEM_IMAGE_PKG;
-    cp.spawn(bat, ["emulator", pkg], {
-      detached: true, stdio: "ignore",
+    // Node ≥22 禁止直接 spawn .bat（EINVAL），必须经 cmd.exe /c 转发
+    cp.spawn("cmd.exe", ["/c", bat, "emulator", pkg], {
+      detached: true, stdio: "ignore", windowsHide: true,
       env: Object.assign({}, process.env, {
         JAVA_HOME: process.env.JAVA_HOME || "E:\\Java\\jdk-21",
         ANDROID_HOME: native.SDK, ANDROID_SDK_ROOT: native.SDK,
@@ -736,6 +755,11 @@ function startNotificationRelay(win) {
       for (const n of list) {
         if (seenNotifKeys.has(n.key)) continue;
         seenNotifKeys.add(n.key);
+        // 防长时间运行无限增长：保留最近 500 个 key（Set 按插入序迭代）
+        if (seenNotifKeys.size > 500) {
+          const drop = [...seenNotifKeys.values()].slice(0, seenNotifKeys.size - 500);
+          for (const k of drop) seenNotifKeys.delete(k);
+        }
         // 转发到 Windows 通知中心（系统不支持时静默跳过）
         try {
           if (Notification.isSupported()) {
