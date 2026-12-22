@@ -296,7 +296,11 @@ function pickHapIcon(names) {
 
 // ── IPA ────────────────────────────────────────────────────
 async function inspectIpa(ipaPath, zip) {
-  const z = zip || await openApk(ipaPath);
+  if (!zip) {
+    const owned = await openApk(ipaPath);
+    try { return await inspectIpa(ipaPath, owned); } finally { owned.close(); }
+  }
+  const z = zip;
   const names = z.names;
   const info = {
     path: ipaPath, fileName: path.basename(ipaPath), size: fs.statSync(ipaPath).size,
@@ -341,7 +345,11 @@ async function inspectIpa(ipaPath, zip) {
 
 // ── HAP ────────────────────────────────────────────────────
 async function inspectHap(hapPath, zip) {
-  const z = zip || await openApk(hapPath);
+  if (!zip) {
+    const owned = await openApk(hapPath);
+    try { return await inspectHap(hapPath, owned); } finally { owned.close(); }
+  }
+  const z = zip;
   const names = z.names;
   const info = {
     path: hapPath, fileName: path.basename(hapPath), size: fs.statSync(hapPath).size,
@@ -417,13 +425,13 @@ async function inspectHap(hapPath, zip) {
 }
 
 /** 统一入口：按扩展名分派；APK 走既有解析器 */
-async function inspectPackage(p) {
+async function inspectPackage(p, zip) {
   const kind = detectKind(p);
-  if (kind === "ipa") return inspectIpa(p);
-  if (kind === "hap") return inspectHap(p);
+  if (kind === "ipa") return inspectIpa(p, zip);
+  if (kind === "hap") return inspectHap(p, zip);
   if (kind === "apk") {
     const { inspectApk } = require("./apk");
-    const info = await inspectApk(p);
+    const info = await inspectApk(p, zip);
     info.kind = "apk"; info.platform = "Android";
     return info;
   }

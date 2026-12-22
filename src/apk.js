@@ -38,7 +38,7 @@ function openApk(apkPath) {
           close: () => zip.close(),
         });
       });
-      zip.on("error", reject);
+      zip.on("error", e => { zip.close(); reject(e); });
     });
   });
 }
@@ -211,8 +211,8 @@ function parseStartElement(buf, base, headerSize, pool, out) {
 }
 
 /** 提取 APK 信息：清单 + 图标 + web 资源根目录 */
-async function inspectApk(apkPath) {
-  const zip = await openApk(apkPath);
+async function inspectApk(apkPath, shared) {
+  const zip = shared || await openApk(apkPath);
   const names = zip.names;
   const info = {
     path: apkPath,
@@ -251,19 +251,10 @@ async function inspectApk(apkPath) {
 
     // Web 资源：Capacitor 用 assets/public，Cordova 用 assets/www。
     // 约定（审查 P1-13）：webRoot = 目录（无尾斜杠），entryHtml = 相对 webRoot 的入口文件名
-    if (names.some(n => n.startsWith("assets/public/"))) {
-      info.webRoot = "assets/public";
-      info.hasWebAssets = true;
-    } else if (names.some(n => n.startsWith("assets/www/"))) {
-      info.webRoot = "assets/www";
-      info.hasWebAssets = true;
-    }
-    if (info.hasWebAssets) {
-      const html = names.find(n => n === info.webRoot + "/index.html");
-      info.entryHtml = html ? "index.html" : null;
-    }
+    const root = ["assets/public", "assets/www"].find(r => names.includes(r + "/index.html"));
+    if (root) Object.assign(info, {webRoot: root, entryHtml: "index.html", hasWebAssets: true});
   } finally {
-    zip.close();
+    if (!shared) zip.close();
   }
   return info;
 }

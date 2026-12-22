@@ -42,7 +42,7 @@ contextBridge.exposeInMainWorld("sim", {
   // 原生模式
   nativeProbe: () => ipcRenderer.invoke("native-probe"),
   nativeStart: () => ipcRenderer.invoke("native-start"),
-  nativeInstallLaunch: (p) => ipcRenderer.invoke("native-install-launch", p),
+  nativeInstallLaunch: (p, id, epoch) => ipcRenderer.invoke("native-install-launch", p, id, epoch),
   nativeStop: () => ipcRenderer.invoke("native-stop"),
   nativePackages: () => ipcRenderer.invoke("native-packages"),
   nativeFrameOn: () => ipcRenderer.invoke("native-frame-on"),

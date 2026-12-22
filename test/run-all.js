@@ -37,13 +37,15 @@ run("包解析（IPA/HAP/bplist/JSON5）", "packages.test.js");
 run("坐标映射纯函数", "mapping.test.js");
 run("iOS 运行时探测", "ios-runtime.test.js");
 run("功能静态一致性", "features-static.test.js");
+run("本地版回归", "regression.test.js");
 
 console.log("\n################ 条件套件 ################\n");
 const apk = findApk();
 if (apk) {
   console.log(`被测 APK: ${apk}\n`);
   run("APK/AXML 解析（真实包）", "apk.test.js", { args: [apk] });
-  run("原生模式集成（脚本自检）", "native.test.js", { args: [apk] });
+  if (process.env.PHONEBOX_DEVICE_TEST === "1") run("原生模式集成", "native.test.js", { args: [apk] });
+  else suites.push({name: "原生模式集成", skipped: true, note: "默认不修改设备，专用测试机可设 PHONEBOX_DEVICE_TEST=1"});
 } else {
   console.log("SKIP apk.test.js —— 未找到被测 APK（传参或设 RB_TEST_APK；合成 AXML 断言已并入 features-static）");
   suites.push({ name: "APK/AXML 解析", code: 0, skipped: true, note: "无外部 APK" });

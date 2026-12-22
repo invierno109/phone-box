@@ -230,23 +230,43 @@ function probe() {
 
 // 列出依赖某个镜像目录的 AVD 名（删除确认时展示归属，防误删共享镜像）
 function avdsUsingImage(imgDir) {
-  if (!imgDir) return [];
-  const avdHome = path.join(os.homedir(), ".android", "avd");
-  const out = [];
-  let dirs = [];
-  try { dirs = fs.readdirSync(avdHome).filter(d => d.endsWith(".avd")); } catch { return out; }
-  const want = path.normalize(imgDir).toLowerCase();
-  for (const d of dirs) {
-    try {
-      const ini = fs.readFileSync(path.join(avdHome, d, "config.ini"), "utf8");
-      const m = /^\s*image\.path\s*=\s*(.+)$/m.exec(ini);
-      if (m && path.normalize(m[1].trim()).toLowerCase() === want) out.push(d.replace(/\.avd$/, ""));
-    } catch {}
+  const home = path.join(os.homedir(), ".android");
+  const dirs = new Set([path.join(home, "avd"), process.env.ANDROID_AVD_HOME]);
+  for (const h of [process.env.ANDROID_USER_HOME, process.env.ANDROID_EMULATOR_HOME]) {
+    if (h) dirs.add(path.join(h, "avd"));
   }
-  return out;
+  const configs = new Set(), users = new Set();
+  const canon = p => path.resolve(p).toLowerCase();
+  for (const dir of dirs) {
+    if (!dir) continue;
+    const explicit = dir === process.env.ANDROID_AVD_HOME;
+    if (!explicit && !fs.existsSync(dir)) continue;
+    for (const file of fs.readdirSync(dir)) {
+      const full = path.join(dir, file);
+      if (/\.avd$/i.test(file)) configs.add(full);
+      if (/\.ini$/i.test(file)) {
+        const ini = fs.readFileSync(full, "utf8");
+        const location = /^\s*path\s*=\s*(.+)$/mi.exec(ini);
+        const rel = /^\s*path\.rel\s*=\s*(.+)$/mi.exec(ini);
+        if (location) configs.add(location[1].trim());
+        else if (rel) configs.add(path.resolve(dir, "..", rel[1].trim()));
+        else throw Error("无法确定 AVD 路径：" + file);
+      }
+    }
+  }
+  for (const folder of configs) {
+    const ini = fs.readFileSync(path.join(folder, "config.ini"), "utf8");
+    const images = [...ini.matchAll(/^\s*image\.(?:path|sysdir\.\d+)\s*=\s*(.+)$/gmi)];
+    if (!images.length) throw Error("无法确定镜像依赖：" + folder);
+    for (const [, raw] of images) {
+      const ref = raw.trim();
+      if (!path.isAbsolute(ref) && !/^system-images[\\/]/i.test(ref)) throw Error("无法解析镜像路径：" + ref);
+      if (canon(path.resolve(SDK, ref)) === canon(imgDir)) users.add(path.basename(folder, ".avd"));
+    }
+  }
+  return [...users];
 }
 
-// ────────────────────────── AVD 生命周期 ──────────────────────────
 let emuProc = null;
 let emuOwnSerial = null; // 本次由我们启动/确认归属的设备序列号
 
@@ -318,12 +338,11 @@ async function createAvd(forceMode) {
   const name = isWatch ? WATCH_AVD_NAME : AVD_NAME;
   const pkg = imagePkg(isWatch ? "watch" : "phone");
   const device = isWatch ? "wearos_small_round" : "pixel_6";
-  const r = await runAsync(PATHS.avdmanager, ["create", "avd", "-n", name, "-k", pkg, "-d", device, "--force"], 120000);
+  const r = await runAsync(PATHS.avdmanager, ["create", "avd", "-n", name, "-k", pkg, "-d", device], 120000);
   const text = String(r.out || "") + "\n" + String(r.err || "");
   // 成功判定 = 退出码与产物双重确认：config.ini 真实存在才算数；
-  // 「already exists」也视为成功（幂等重跑）
   const cfgExists = fs.existsSync(path.join(os.homedir(), ".android", "avd", name + ".avd", "config.ini"));
-  if (/already exists/i.test(text) || cfgExists) {
+  if (r.ok && cfgExists) {
     // P5：新建 AVD 后立即关掉传感器硬件定义（对该 AVD 本身，不受当前模式影响）
     const slim = slimAvd(name);
     return { ok: true, out: text.trim().slice(0, 300), slim };
@@ -351,6 +370,10 @@ function startEmulator() {
       ANDROID_HOME: SDK, ANDROID_SDK_ROOT: SDK, JAVA_HOME: ANDROID_JAVA_HOME,
     }),
   });
+  const started = emuProc;
+  const clearProc = () => { if (emuProc === started) emuProc = null; };
+  started.once("exit", clearProc);
+  started.once("error", clearProc);
   emuProc.unref();
   return { ok: true, msg: "emulator 启动中", pid: emuProc.pid };
 }
@@ -380,25 +403,39 @@ async function waitBoot(timeoutMs = 180000, isCancelled = null) {
 function delay(ms) { return new Promise(r => setTimeout(r, ms)); }
 
 async function stopEmulator() {
-  if (!PATHS) return { ok: false };
-  // 只操作归属手机盒子自己的设备；没有归属设备时什么都不杀
-  // （旧版兜底 `adb emu kill` 会误杀 Android Studio 正在跑的第一台模拟器）
+  if (!PATHS) return { ok: false, msg: "未找到 Android SDK" };
+  const proc = emuProc;
+  serialCache.at = 0;
   const serial = await emulatorSerialAsync();
-  let killed = false;
-  if (serial) {
-    const r = await adb(["-s", serial, "emu", "kill"], 15000);
-    killed = r.ok;
-  }
-  serialCache = { at: 0, mode, serial: null };
+  serialCache.at = 0;
   emuOwnSerial = null;
-  if (emuProc) { try { emuProc.kill(); } catch {} emuProc = null; }
-  return { ok: true, killed };
+  if (serial) {
+    const stop = await adb(["-s", serial, "emu", "kill"], 15000);
+    if (!stop.ok) return {ok:false, msg:stop.out || "停止命令失败"};
+    for (let i = 0; i < 12; i++) {
+      const list = await adb(["devices"], 3000);
+      if (!list.ok) return {ok:false, msg:"无法确认设备已离线"};
+      if (!list.out.split(/\s+/).includes(serial)) return {ok:true, killed:true};
+      await delay(300);
+    }
+    return {ok:false, msg:"设备尚未离线"};
+  }
+  if (proc && proc === emuProc && proc.exitCode == null) {
+    try {
+      if (!proc.kill()) return {ok:false, msg:"未能取消启动进程"};
+      for (let i = 0; i < 10 && emuProc === proc; i++) await delay(200);
+      if (emuProc === proc) return {ok:false, msg:"启动进程尚未退出"};
+      return {ok:true, killed:true};
+    } catch (e) { return {ok:false, msg:e.message}; }
+  }
+  return {ok:false, msg:"未找到可确认归属的在线模拟器"};
 }
 
 /** 安装 APK 到 emulator 并启动（全异步，长超时不再冻结主进程） */
-async function installAndLaunch(apkPath) {
+async function installAndLaunch(apkPath, valid = () => true) {
   const serial = await emulatorSerialAsync();
   if (!serial) return { ok: false, msg: "emulator 未运行（或检测到的设备不属于手机盒子）" };
+  if (!valid()) return {ok:false,msg:"会话已切换，取消安装"};
   const inst = await adb(["-s", serial, "install", "-r", "-t", apkPath], 180000);
   if (!inst.ok || !/Success/i.test(inst.out)) {
     return { ok: false, msg: "安装失败：" + (inst.out || "").slice(-200) };
@@ -406,6 +443,7 @@ async function installAndLaunch(apkPath) {
   // 取启动 Activity
   const pkg = await readPackageName(apkPath);
   if (!pkg) return { ok: true, msg: "安装成功（未能识别包名，未自动启动）", installed: true };
+  if (!valid()) return {ok:false,msg:"会话已切换，取消启动应用"};
   const act = await adb(["-s", serial, "shell", "monkey", "-p", pkg, "-c", "android.intent.category.LAUNCHER", "1"], 30000);
   return {
     ok: true, installed: true, pkg,
@@ -586,7 +624,7 @@ async function screenSize() {
   if (!serial) return null;
   const r = await adb(["-s", serial, "shell", "wm", "size"], 15000);
   if (!r.ok) return null;
-  const m = /(\d+)x(\d+)/.exec(r.out);
+  const m = [...r.out.matchAll(/(\d+)x(\d+)/g)].pop();
   return m ? { w: Number(m[1]), h: Number(m[2]) } : null;
 }
 
@@ -599,6 +637,7 @@ async function frameSize() {
 }
 
 module.exports = {
+  hasPendingProcess: () => !!emuProc,
   SDK, PATHS, AVD_NAME, SYSTEM_IMAGE_PKG,
   WATCH_AVD_NAME, WATCH_SYSTEM_IMAGE_PKG, setMode, getMode,
   imageDir, imagePkg, avdNames, avdsUsingImage,

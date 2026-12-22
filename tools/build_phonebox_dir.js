@@ -46,6 +46,7 @@ function assertSafeOut(out) {
   let st = null;
   try { st = fs.lstatSync(out); } catch {}
   if (st && st.isSymbolicLink()) throw new Error(`目标是符号链接，拒绝: ${out}`);
+  if (st && !st.isDirectory()) throw new Error("输出路径已被文件占用");
   if (st && st.isDirectory()) {
     const entries = fs.readdirSync(out);
     // 非空目录必须带有本脚本的生成标识，否则可能是用户的数据目录
@@ -74,6 +75,7 @@ try {
   if (fs.existsSync(OUT)) fs.renameSync(OUT, OUT_OLD);
   fs.renameSync(STAGING, OUT);
   swapped = true;
+  log("正式启动路径 " + path.join(OUT, EXE_NAME));
   rmrf(OUT_OLD);
 } catch (e) {
   rmrf(STAGING);
@@ -104,7 +106,7 @@ function copyPkgWithDeps(pkgName, destRoot, seen = new Set()) {
   if (seen.has(pkgName)) return;
   seen.add(pkgName);
   const from = path.join(SRC, "node_modules", pkgName);
-  if (!fs.existsSync(from)) { log(`    [缺失] ${pkgName}`); return; }
+  if (!fs.existsSync(from)) { throw new Error(`    [缺失] ${pkgName}`); return; }
   const to = path.join(destRoot, pkgName);
   if (!fs.existsSync(to)) copyDir(from, to);
   // 读取它自己的依赖并递归
@@ -166,12 +168,12 @@ try {
 
 log("==> 写入启动脚本");
 fs.writeFileSync(path.join(OUT, "启动手机盒子.bat"),
-  "@echo off\r\n" +
+  "@echo off\r\nchcp 65001 >nul\r\nset ELECTRON_RUN_AS_NODE=\r\n" +
   "cd /d \"%~dp0\"\r\n" +
-  `start "" "${path.join(OUT, EXE_NAME)}" %*\r\n`);
+  `start "" "%~dp0${EXE_NAME}" %*\r\n`);
 
 fs.writeFileSync(path.join(OUT, "卸载文件关联.bat"),
-  "@echo off\r\n" +
+  "@echo off\r\nchcp 65001 >nul\r\nset ELECTRON_RUN_AS_NODE=\r\n" +
   "reg delete \"HKCU\\Software\\Classes\\.apk\\OpenWithProgids\" /v PhoneBox.Apk /f >nul 2>&1\r\n" +
   "reg delete \"HKCU\\Software\\Classes\\.apk\" /v PhoneBox.Apk /f >nul 2>&1\r\n" +
   "reg delete \"HKCU\\Software\\Classes\\PhoneBox.Apk\" /f >nul 2>&1\r\n" +

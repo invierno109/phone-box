@@ -70,6 +70,9 @@ function makeServer(getCtx) {
         target = names.find(n => n === entryName + "/index.html" || n === entryName + "/" + entry);
       }
       if (!target) {
+        if (path.extname(rel) && !/\.html?$/i.test(rel)) {
+          res.writeHead(404); res.end("not found"); return;
+        }
         const fallback = root ? root.replace(/\/$/, "") + "/" + entry : entry;
         if (!names.includes(fallback)) { res.writeHead(404); res.end("not found"); return; }
         const buf = await zip.read(fallback);
@@ -129,9 +132,16 @@ function lanBroadcast(jpegBuf) {
   for (const res of lanStreams) {
     try {
       if (res.writableEnded || res.destroyed) { lanStreams.delete(res); continue; }
+      // 三轮复审 #28：尊重写背压——socket 缓冲满时给该连接丢帧，
+      // 而不是继续堆到内存爆炸；drain 后自动恢复
+      if (res._pbPaused) continue;
       res.write(header);
-      res.write(jpegBuf);
+      const ok = res.write(jpegBuf);
       res.write("\r\n");
+      if (!ok) {
+        res._pbPaused = true;
+        res.once("drain", () => { res._pbPaused = false; });
+      }
     } catch {
       lanStreams.delete(res);
       try { res.destroy(); } catch {}
@@ -308,8 +318,9 @@ function sessionByPort(port) {
   return null;
 }
 function storageKeyFor(info) {
-  const base = (info && (info.package || info.fileName)) || "unknown";
-  return String(base).replace(/[^\w.-]+/g, "_").slice(0, 80);
+  if (info.package && /^[\w.-]{1,80}$/.test(info.package)) return info.package;
+  const identity = info.package || path.resolve(info.path || info.fileName);
+  return "app-" + crypto.createHash("sha256").update(identity).digest("hex");
 }
 function storageFile(info) {
   return path.join(app.getPath("userData"), "storage", storageKeyFor(info) + ".json");
@@ -326,7 +337,9 @@ function persistDump(info, dumpObj) {
   try {
     const f = storageFile(info);
     fs.mkdirSync(path.dirname(f), { recursive: true });
-    fs.writeFileSync(f, JSON.stringify({ schema: "phonebox-storage/1", savedAt: new Date().toISOString(), data: dumpObj }, null, 2));
+    const temp = f + "." + process.pid + ".tmp";
+    fs.writeFileSync(temp, JSON.stringify({ schema: "phonebox-storage/1", savedAt: new Date().toISOString(), data: dumpObj }, null, 2));
+    fs.renameSync(temp, f);
     return true;
   } catch { return false; }
 }
@@ -342,7 +355,7 @@ ipcMain.handle("storage-op", async (evt, op, extra) => {
     if (op === "dump" || op === "export") {
       const txt = await frame.executeJavaScript(DUMP_JS, true);
       const obj = JSON.parse(String(txt || "{}"));
-      if (op === "export") persistDump(s.info, obj);
+      if (op === "export" && !persistDump(s.info, obj)) return {ok:false,msg:"无法保存应用数据"};
       return { ok: true, data: obj };
     }
     if (op === "clear") {
@@ -396,6 +409,31 @@ function createWindow() {
       contextIsolation: true,
       nodeIntegration: false,
     },
+  });
+  let closing = false, flushed = false;
+  win.on("close", async event => {
+    if (flushed || !sessions.size) return;
+    event.preventDefault();
+    if (closing) return;
+    closing = true;
+    const results = await Promise.allSettled([...sessions.values()].map(async s => {
+      const frame = findAppFrame(win.webContents, s.port);
+      if (!frame) return;
+      let timer;
+      try {
+        const txt = await Promise.race([frame.executeJavaScript(DUMP_JS, true),
+          new Promise((_, reject) => { timer = setTimeout(() => reject(Error("timeout")), 3000); })]);
+        if (!persistDump(s.info, JSON.parse(txt))) throw Error("write failed");
+      } finally { clearTimeout(timer); }
+    }));
+    if (win.isDestroyed()) return;
+    if (results.some(r => r.status === "rejected") &&
+        dialog.showMessageBoxSync(win, {message:"部分数据未保存，仍要退出吗？",buttons:["取消","退出"],cancelId:0}) !== 1) {
+      closing = false;
+      return;
+    }
+    flushed = true;
+    win.close();
   });
   win.loadFile(path.join(__dirname, "index.html"));
   return win;
@@ -627,10 +665,11 @@ ipcMain.handle("native-set-mode", async (evt, next) => {
   const m = next === "watch" ? "watch" : "phone";
   const cur = native.getMode();
   nativeEpoch++; // 旧启动任务作废
-  if (cur !== m && native.isEmulatorRunning()) {
+  if (cur !== m && (native.isEmulatorRunning() || native.hasPendingProcess())) {
     stopNativeFrames();
     stopNotificationRelay();
-    await native.stopEmulator();
+    const stopped = await native.stopEmulator();
+    if (!stopped.ok) return stopped;
   }
   native.setMode(m);
   return { ok: true, mode: native.getMode(), probe: native.probe() };
@@ -651,6 +690,8 @@ ipcMain.handle("native-setup-watch", async () => {
 
 ipcMain.handle("native-start", async (evt) => {
   if (!fromShell(evt)) return { ok: false, msg: "调用来源不受信" };
+  const myEpoch = ++nativeEpoch;
+  const cancelled = () => nativeEpoch !== myEpoch;
   const win = nativeWin(evt);
   const probe = native.probe();
   const isWatch = native.getMode() === "watch";
@@ -665,8 +706,7 @@ ipcMain.handle("native-start", async (evt) => {
     const c = await native.createAvd();
     if (!c.ok) return { ok: false, msg: "创建 AVD 失败：" + c.out };
   }
-  const myEpoch = nativeEpoch;
-  const cancelled = () => nativeEpoch !== myEpoch;
+  if (cancelled()) return {ok:false,cancelled:true,msg:"启动已取消"};
   const s = native.startEmulator();
   if (!s.ok) return { ok: false, msg: s.msg };
   // 等待系统启动（首次约 30~60 秒，异步不冻结窗口；停止/切模式可取消）
@@ -677,6 +717,7 @@ ipcMain.handle("native-start", async (evt) => {
   try {
     if (isWatch) {
       const size = await native.screenSize();
+      if (cancelled()) return {ok:false,cancelled:true,msg:"启动已取消"};
       if (!size || size.w !== size.h) await native.setScreenSize(384, 384);
     } else {
       await native.setScreenSize(540, 1200);
@@ -686,23 +727,24 @@ ipcMain.handle("native-start", async (evt) => {
   // 启动屏幕帧循环
   startNativeFrames(win);
   startNotificationRelay(win);
-  return { ok: true, serial: b.serial, probe: native.probe() };
+  return { ok: true, epoch: myEpoch, serial: b.serial, probe: native.probe() };
 });
 
-ipcMain.handle("native-install-launch", async (evt, apkPath) => {
+ipcMain.handle("native-install-launch", async (evt, apkPath, id, epoch) => {
   if (!fromShell(evt)) return { ok: false, msg: "调用来源不受信" };
   if (typeof apkPath !== "string" || !/^(?:[A-Za-z]:\\|\\\\)/.test(apkPath) || !fs.existsSync(apkPath)) {
     return { ok: false, msg: "APK 路径无效" };
   }
   // 只允许安装仍打开着的会话对应的包（审查 P1-04：关标签后残留路径仍可安装）
-  let match = null;
-  for (const s of sessions.values()) { if (s.path === apkPath) { match = s; break; } }
-  if (!match) return { ok: false, msg: "该安装包对应的标签已关闭，请重新打开后再安装" };
+  const match = sessions.get(id);
+  const valid = () => epoch === nativeEpoch && sessions.get(id) === match &&
+    !!match && currentZip === match.zip && match.path === apkPath;
+  if (!valid()) return {ok:false,msg:"会话已失效，取消安装"};
   if (match.info && match.info.kind && match.info.kind !== "apk") {
     return { ok: false, msg: "原生模式仅支持 Android APK，该文件是 " + match.info.kind.toUpperCase() + " 包" };
   }
   if (!native.isEmulatorRunning()) return { ok: false, msg: "原生模拟器未运行" };
-  return await native.installAndLaunch(apkPath);
+  return await native.installAndLaunch(apkPath, valid);
 });
 
 ipcMain.handle("native-stop", async (evt) => {
@@ -742,9 +784,11 @@ ipcMain.handle("native-slim", async () => native.slimAvd());
 // 渲染层已保证每个手势只发一种操作，这里不再节流（adb 异步，无堆积风险）。
 ipcMain.handle("native-input", async (evt, kind, a, b, c, d) => {
   if (!fromShell(evt)) return { ok: false, msg: "调用来源不受信" };
-  if (typeof a !== "number" || typeof b !== "number" || !Number.isFinite(a) || !Number.isFinite(b) ||
-      ((kind === "swipe") && (typeof c !== "number" || typeof d !== "number" || !Number.isFinite(c) || !Number.isFinite(d)))) {
-    return { ok: false, msg: "输入坐标无效" };
+  if (kind === "key") {
+    if (!Number.isInteger(a) || a < 0 || a > 400) return {ok:false,msg:"键码无效"};
+  } else if (!["tap","longpress","swipe"].includes(kind) ||
+             !(kind === "swipe" ? [a,b,c,d] : [a,b]).every(Number.isFinite)) {
+    return {ok:false,msg:"输入坐标无效"};
   }
   try { return await native.sendInput(kind, a, b, c, d); }
   catch (e) { return { ok: false, msg: e.message }; }
@@ -801,11 +845,19 @@ function findIosInstallScript() {
 ipcMain.handle("ios-auto-install", async () => {
   const script = findIosInstallScript();
   if (!script) return { ok: false, msg: "安装脚本不存在" };
+  // 三轮复审 #29：安装结果此前完全丢失——把脚本输出落到日志文件，
+  // 失败时可回溯；同时脚本内部已有下载大小/MZ 头核验与重试。
+  const logFile = path.join(app.getPath("userData"), "ios-install.log");
+  let out;
+  try { out = fs.openSync(logFile, "w"); } catch { out = null; }
   const p = spawn("powershell.exe", [
     "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script,
-  ], { detached: true, stdio: "ignore", windowsHide: true });
+  ], out !== null
+    ? { detached: true, stdio: ["ignore", out, out], windowsHide: true }
+    : { detached: true, stdio: "ignore", windowsHide: true });
+  if (out !== null) { try { fs.closeSync(out); } catch {} }
   p.unref();
-  return { ok: true, msg: "已启动安装，约 80 MB，请稍候在 iOS 面板点「重新检测」" };
+  return { ok: true, msg: "已启动安装，约 80 MB，进度写入日志" + (out !== null ? `（${logFile}）` : "") + "，完成后在 iOS 面板点「重新检测」" };
 });
 
 ipcMain.handle("ios-pick-phone", async () => {
@@ -894,8 +946,7 @@ ipcMain.handle("native-install-sdk", async () => {
 
 // 删除系统镜像：只删「当前模式对应的镜像」，且删除前检查是否有其它 AVD
 // 依赖该镜像（手机/手表镜像可能被 Android Studio 等外部 AVD 共享）。
-// 优先走 sdkmanager --uninstall（正规卸载），失败才回退删目录，且仅在
-// 没有任何外部 AVD 依赖时允许回退（审查 P0-01：手表模式曾误删手机共享镜像）。
+// 仅允许通过 SDK 管理器卸载无依赖的镜像。依赖不明时保留文件。
 ipcMain.handle("native-remove-image", async (evt) => {
   if (!fromShell(evt)) return { ok: false, msg: "调用来源不受信" };
   if (!native.PATHS) return { ok: false, msg: "未找到 Android SDK" };
@@ -906,25 +957,14 @@ ipcMain.handle("native-remove-image", async (evt) => {
     if (!fs.existsSync(dir)) return { ok: true, msg: "当前模式的镜像本就不存在" };
     // 找出所有依赖该镜像目录的 AVD（含本程序自有的与外部第三方 AVD）
     const users = native.avdsUsingImage(dir);
-    const ownNames = new Set(native.avdNames("phone").concat(native.avdNames("watch")));
-    const foreign = users.filter(n => !ownNames.has(n));
-    if (foreign.length) {
-      return { ok: false, msg: `其它模拟器（${foreign.join("、")}）也依赖该镜像，删除会影响它们，已阻止` };
-    }
-    // 本程序自有 AVD 仍在用该镜像时给出提示但允许删除（回到面板可重新下载）
+    if (users.length) return {ok:false,msg:"镜像仍被使用：" + users.join("、")};
     const pkg = native.imagePkg(mode);
     if (fs.existsSync(native.PATHS.sdkmanager)) {
       const r = await native.runAsync("cmd.exe", ["/c", native.PATHS.sdkmanager, "--uninstall", pkg], 240000);
-      if (r.ok || !fs.existsSync(dir)) return { ok: true, msg: "系统镜像已卸载" };
+      if (r.ok && !fs.existsSync(dir)) return { ok: true, msg: "系统镜像已卸载" };
       return { ok: false, msg: "sdkmanager 卸载失败：" + String(r.err || r.out || "").slice(0, 200) };
     }
-    // 没有 sdkmanager 时才手动删目录，且仅限本程序镜像路径下的目录
-    const root = path.join(native.SDK, "system-images");
-    if (!path.normalize(dir).toLowerCase().startsWith(path.normalize(root).toLowerCase())) {
-      return { ok: false, msg: "镜像路径异常，拒绝删除" };
-    }
-    fs.rmSync(dir, { recursive: true, force: true });
-    return { ok: true, msg: "系统镜像已删除" + (users.length ? `（原依赖它的自有 AVD 需在面板重新创建）` : "") };
+    return {ok:false,msg:"缺少 sdkmanager，未删除任何文件"};
   } catch (e) {
     return { ok: false, msg: e.message };
   }

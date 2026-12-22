@@ -32,7 +32,7 @@ function check(n, c, x) { if (c) { pass++; console.log("PASS " + n); } else { fa
   check("能判断模拟器是否在运行", typeof running === "boolean");
   console.log("  模拟器运行中:", running, native.emulatorSerial() || "-");
 
-  if (running) {
+  if (running && process.env.PHONEBOX_DEVICE_TEST === "1") {
     const serial = await native.emulatorSerialAsync();
     check("能取到设备序列号", /^emulator-\d+$/.test(serial || ""), String(serial));
 
@@ -69,7 +69,7 @@ function check(n, c, x) { if (c) { pass++; console.log("PASS " + n); } else { fa
       console.log("  （跳过安装测试：未指定被测 APK，可用 node test/native.test.js <apk路径>）");
     }
   } else {
-    console.log("  （跳过运行时测试：模拟器未启动）");
+    console.log("  （跳过运行时测试：模拟器未启动或未显式启用 PHONEBOX_DEVICE_TEST）");
   }
 
   console.log(`\n==== ${pass}/${pass + fail} PASS, ${fail} FAIL ====`);

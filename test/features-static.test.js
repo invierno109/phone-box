@@ -72,7 +72,7 @@ const nativeSrc = read("src/native.js");
 check("批处理经 cmd.exe 转发（Node22 EINVAL）", /function toCmd/.test(nativeSrc) && /\.bat\$\|\\\.cmd/.test(nativeSrc) && /cmd\.exe/.test(nativeSrc));
 check("main.js spawn 批处理也走 cmd.exe", /cp\.spawn\("cmd\.exe"/.test(main));
 check("createAvd 按手机/手表模式选参数", /createAvd[\s\S]{0,600}wearos_small_round/.test(nativeSrc) && /WATCH_SYSTEM_IMAGE_PKG/.test(nativeSrc));
-check("createAvd 失败真实返回（不再假成功）", /already exists/i.test(nativeSrc) && /cfgExists/.test(nativeSrc) && /return \{ ok: false/.test(nativeSrc));
+check("createAvd 失败真实返回（不再假成功）", /r\.ok && cfgExists/.test(nativeSrc) && /cfgExists/.test(nativeSrc) && /return \{ ok: false/.test(nativeSrc));
 check("waitBoot 异步且主进程 await", /async function waitBoot/.test(nativeSrc) && /await native\.waitBoot\(/.test(main));
 check("投屏 token 进 img 且随机生成", /stream\?t=/.test(main) && /crypto\.randomBytes/.test(main));
 check("投屏关闭时断开活动连接", /lanStreams[\s\S]{0,200}res\.end\(\)/.test(main));
@@ -85,8 +85,8 @@ const apkSrc = read("src/apk.js");
 const pkgSrc = read("src/packages.js");
 const mapSrc = read("src/mapping.js");
 const iosRt = read("src/ios-runtime.js");
-// P0-01 删镜像护栏：主进程接线 imageDir/avdsUsingImage/foreign 拒绝
-check("删镜像先查共享 AVD（P0-01）", /avdsUsingImage/.test(nativeSrc) && /nativeRemoveImage|native-remove-image/.test(main) && /foreign/.test(main) && /system-images/.test(main));
+// P0-01 删镜像护栏：主进程接线 imageDir/avdsUsingImage/users 拒绝
+check("删镜像先查共享 AVD（P0-01）", /avdsUsingImage/.test(nativeSrc) && /nativeRemoveImage|native-remove-image/.test(main) && /if \(users\.length\)/.test(main) && !/rmSync\(dir/.test(main));
 // P0-03 构建目录护栏：标识文件 + 暂存目录原子换入
 const buildScript = read("tools/build_phonebox_dir.js");
 check("构建目录安全护栏（P0-03）", /assertSafeOut/.test(buildScript) && /phonebox-build\.json/.test(buildScript) && /\.staging-/.test(buildScript));

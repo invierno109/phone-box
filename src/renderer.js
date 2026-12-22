@@ -186,7 +186,7 @@ function applyImmersiveResolution() {
 function restoreImmersiveResolution() {
   if (!immersiveBaseProfile) return;
   const { w, h, dpi } = immersiveBaseProfile;
-  window.sim.nativeApplyProfile(w, h, dpi).catch(() => {});
+  window.sim.nativeApplyProfile(w, h, dpi).then(resetFrameSizeCache).catch(() => {});
   immersiveBaseProfile = null;
 }
 
@@ -310,10 +310,11 @@ function loadIntoFrame() {
   frame.setAttribute("sandbox", "allow-scripts allow-forms allow-modals allow-popups allow-same-origin allow-downloads allow-pointer-lock allow-presentation allow-orientation-lock");
   $("placeholder").classList.add("hidden");
   const want = `http://127.0.0.1:${loadedPort}/index.html?dev=${encodeURIComponent(d.id)}`;
+  const framePort = loadedPort;
   const onLoaded = () => {
     if (immersive) injectImmersiveStyle(frame);
     // P1-09：页面就绪后自动从磁盘快照恢复（页面已有数据则跳过），并开启周期回存
-    storageOp("restore", { port: loadedPort, auto: true }).catch(() => {});
+    storageOp("restore", { port: framePort, auto: true }).catch(() => {});
     startStorageAutoSave();
   };
   // 只有 src 未设置（首次加载）才导航；同标签再次进入只切换显隐（现场保留）
@@ -325,8 +326,6 @@ function loadIntoFrame() {
     try { frame.contentWindow.location.replace(want); } catch { frame.src = want; }
     frame.dataset.src = want;
     frame.addEventListener("load", onLoaded, { once: true });
-  } else {
-    onLoaded();
   }
   showActiveFrame();
   $("stState").textContent = "运行中";
@@ -343,13 +342,14 @@ async function storageOp(op, extra) {
 function startStorageAutoSave() {
   if (startStorageAutoSave._t) return;
   startStorageAutoSave._t = setInterval(() => {
-    if (runMode !== "web" || !loadedPort || !loadedInfo) return;
-    storageOp("export", { port: loadedPort }).catch(() => {});
+    for (const id of tabFrames.keys()) saveTab(id).catch(() => {});
   }, 15000);
-  window.addEventListener("beforeunload", () => {
-    try { navigator.sendBeacon; } catch {}
-    if (loadedPort) storageOp("export", { port: loadedPort }).catch(() => {});
-  });
+}
+async function saveTab(id) {
+  const t = tabs.get(id);
+  if (!t || !tabFrames.has(id)) return true;
+  const r = await storageOp("export", {port:t.port});
+  return !!r?.ok;
 }
 const tabFrames = new Map(); // tabId -> iframe
 function ensureTabFrame(key) {
@@ -427,6 +427,7 @@ async function renderTabs() {
     const x = document.createElement("span"); x.className = "tab-close"; x.textContent = "×"; x.title = "关闭标签";
     x.onclick = async (e) => {
       e.stopPropagation();
+      if (!await saveTab(id).catch(() => false) && !confirm("数据未保存，仍要关闭此标签吗？")) return;
       await window.sim.sessionClose(id);
       tabs.delete(id);
       destroyTabFrame(id);
@@ -456,6 +457,7 @@ async function renderTabs() {
 async function switchTab(id) {
   const t = tabs.get(id);
   if (!t) return;
+  if (id !== activeTabId) await saveTab(activeTabId).catch(() => false);
   const r = await window.sim.sessionActivate(id);
   if (!r) return;
   activeTabId = id;
@@ -594,6 +596,7 @@ function initButtons() {
     } else {
       // 只发 stop()：onstop 回调负责等尾块齐了再保存、最后才释放会话
       $("btnRec").textContent = "⏳ 收尾中…";
+      recStopping = true;
       rec.mr.stop();
     }
   };
@@ -885,9 +888,10 @@ function initIosButtons() {
   // 原生模式：手机 / 手表 AVD 切换
   const setNativeMode = async (m) => {
     if (nativeMode === m) return;
-    nativeMode = m;
     resetFrameSizeCache(); // P1-17：手机↔手表切换后帧尺寸必然变化
     const r = await window.sim.nativeSetMode(m);
+    if (!r.ok) return toast(r.msg || "切换失败");
+    nativeMode = m;
     $("btnNativeModePhone").classList.toggle("active", m === "phone");
     $("btnNativeModeWatch").classList.toggle("active", m === "watch");
     $("btnNativeStart").textContent = m === "watch" ? "启动手表模拟器" : "启动 Android 模拟器";
@@ -954,6 +958,7 @@ async function renderNativePanel() {
 async function nativeStart() {
   if (nativeBusy) return;
   nativeBusy = true;
+  const target = {id:activeTabId, path:currentApkPath, mode:runMode};
   const btn = $("btnNativeStart");
   if (btn) { btn.disabled = true; btn.textContent = "启动中…"; }
   // 阶段 1：启动模拟器（IPC 内部会等 adb 上线 + 开机）
@@ -978,8 +983,11 @@ async function nativeStart() {
   // 阶段 3：安装并运行应用（审查 P1-15：nativeBusy 保持到安装结束，防连点/竞态）
   setNativeStage("installing", "模拟器已就绪，正在安装并运行应用…");
   try {
-    if (currentApkPath && loadedInfo && loadedInfo.kind === "apk") {
-      const ir = await window.sim.nativeInstallLaunch(currentApkPath);
+    if (target.id !== activeTabId || target.path !== currentApkPath || target.mode !== runMode) {
+      setNativeStage("ready");
+      toast("标签或模式已切换，未自动安装");
+    } else if (currentApkPath && loadedInfo && loadedInfo.kind === "apk") {
+      const ir = await window.sim.nativeInstallLaunch(target.path, target.id, r.epoch);
       toast(ir.ok ? ir.msg : "安装/启动失败：" + ir.msg);
       if (!ir.ok) setNativeStage("error", "安装失败：" + (ir.msg || "未知错误"));
     } else if (currentApkPath) {
@@ -1122,15 +1130,18 @@ function initMapControls() {
 // 游戏输入转发（原生模式）
 // 审查 P1-17：帧尺寸缓存按运行模式（native / ios）隔离，切换时重置，
 // 避免 iOS 与 Android 共用缓存导致切回后点击坐标按另一系统的尺寸换算。
+let frameGeneration = 0;
 let frameSizeCache = null;
 let frameSizeMode = null;
-function resetFrameSizeCache() { frameSizeCache = null; frameSizeMode = null; }
+function resetFrameSizeCache() { frameGeneration++; frameSizeCache = null; frameSizeMode = null; }
 async function ensureFrameSize() {
+  const generation = frameGeneration;
   const want = runMode === "ios" ? "ios" : "native";
   if (!frameSizeCache || frameSizeMode !== want) {
     const f = want === "ios"
       ? await window.sim.iosFrameSize().catch(() => ({ w: 1170, h: 2532 }))
       : await window.sim.nativeFrameSize();
+    if (generation !== frameGeneration) return null;
     if (f && f.w && f.h) { frameSizeCache = f; frameSizeMode = want; }
   }
   return frameSizeCache;
@@ -1182,25 +1193,22 @@ async function ensureFrameSize() {
 
   img.addEventListener("pointerdown", async (e) => {
     if (runMode !== "native" && runMode !== "ios") return;
-    if (down) return; // 多指：只认第一根手指，后续忽略
-    await ensureFrameSize();
-    const p = toDevice(e);
-    if (!p) return;
+    if (down && down.generation === frameGeneration) return;
     e.preventDefault();
-    try { img.setPointerCapture && img.setPointerCapture(e.pointerId); } catch {}
-    down = { id: e.pointerId, x: p.x, y: p.y, t: Date.now() };
-    updateMapReadout(`按下 → ${p.x},${p.y}`);
+    try { img.setPointerCapture(e.pointerId); } catch {}
+    down = { id:e.pointerId, event:e, t:Date.now(), generation:frameGeneration,
+      ready:ensureFrameSize().catch(() => null) };
   });
 
   img.addEventListener("pointerup", async (e) => {
-    if ((runMode !== "native" && runMode !== "ios") || !down || down.id !== e.pointerId) return;
-    const start = down;
+    if (!down || down.id !== e.pointerId) return;
+    const gesture = down;
     down = null;
-    await ensureFrameSize();
-    const p = toDevice(e);
-    if (!p) return;
+    const held = Date.now() - gesture.t;
+    if (!await gesture.ready || gesture.generation !== frameGeneration) return;
+    const start = toDevice(gesture.event), p = toDevice(e);
+    if (!start || !p) return;
     const dist = Math.hypot(p.x - start.x, p.y - start.y);
-    const held = Date.now() - start.t;
     e.preventDefault();
     if (dist > 24) {
       showCross(p);
