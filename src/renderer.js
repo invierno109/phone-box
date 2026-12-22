@@ -96,7 +96,7 @@ function initDevices() {
           Math.round(currentDevice.h * Math.min(currentDevice.dpr, 2)),
           Math.round(160 * currentDevice.dpr)
         ).then(r => {
-          if (r && r.ok) toast("模拟器已切换到 " + currentDevice.name + " 的屏幕规格");
+          if (r && r.ok) { toast("模拟器已切换到 " + currentDevice.name + " 的屏幕规格"); resetFrameSizeCache(); }
         }).catch(() => {});
       }
     };
@@ -170,10 +170,11 @@ function applyImmersiveResolution() {
     window.sim.nativeApplyProfile(w, h, Math.max(120, Math.min(480, density)))
       .then((r) => {
         if (r && r.ok) {
-          // 分辨率变了 → 刷新帧尺寸缓存，否则点击坐标按旧尺寸算会错位
+          // 分辨率变了 → 帧尺寸缓存作废，重新拉取（否则点击坐标按旧尺寸算会错位）
+          resetFrameSizeCache();
           setTimeout(() => {
             window.sim.nativeFrameSize().then(f => {
-              if (f && f.w && f.h) { frameSizeCache = f; drawMapGuide(); updateMapReadout(); }
+              if (f && f.w && f.h) { frameSizeCache = f; frameSizeMode = "native"; drawMapGuide(); updateMapReadout(); }
             }).catch(() => {});
           }, 600);
         }
@@ -191,21 +192,7 @@ function restoreImmersiveResolution() {
 
 // 沉浸模式：网页内容 #app 默认有 max-width(760/820px)，窗口拉宽时两边留白、
 // 感觉「宽度无法再放大」。沉浸时注入样式取消上限，让内容随窗口铺满。
-function applyImmersiveWebWidth(on) {
-  try {
-    const doc = $("appFrame").contentDocument;
-    if (!doc || !doc.head) return;
-    let tag = doc.getElementById("phonebox-immersive-style");
-    if (on) {
-      if (!tag) {
-        tag = doc.createElement("style");
-        tag.id = "phonebox-immersive-style";
-        tag.textContent = "#app{max-width:none !important;width:100% !important;padding-left:8px !important;padding-right:8px !important}";
-        doc.head.appendChild(tag);
-      }
-    } else if (tag) tag.remove();
-  } catch {}
-}
+// （实现见下方 tabFrames 区的 injectImmersiveStyle / applyImmersiveWebWidth）
 
 function setImmersive(on) {
   immersive = !!on;
@@ -243,6 +230,9 @@ function fitDevice() {
   }
   const wrap = $("deviceWrap");
   const scaler = $("deviceScaler");
+  // 退出沉浸时恢复机身按设备预设尺寸（沉浸分支曾清空 .screen 宽高，审查 P2-26）
+  const scrEl = document.querySelector(".screen");
+  if (scrEl) { scrEl.style.width = currentDevice.w + "px"; scrEl.style.height = currentDevice.h + "px"; }
   const rotate = $("chkRotate").checked;
   const pad = 56;
   const availW = wrap.clientWidth - pad;
@@ -305,21 +295,117 @@ function renderApkInfo(info) {
 
 function loadIntoFrame() {
   if (!loadedPort) return;
+  // 审查 P2-24：纯原生包没有网页入口，不能谎称"运行中"——
+  // 给出占位说明并引导切到原生模式
+  if (loadedInfo && !loadedInfo.hasWebAssets) {
+    $("stState").textContent = "纯原生包";
+    $("stageTip").textContent = `${loadedInfo.fileName} 没有网页入口，无法在本窗口直接运行`;
+    $("placeholder").classList.remove("hidden");
+    return;
+  }
   const d = currentDevice;
-  const frame = $("appFrame");
+  // 审查 P2-23：每个标签持有独立 iframe，切回时不重写 src —— 表单/计时器/内存现场保留
+  const frame = ensureTabFrame(activeTabId || "__main__");
   // 游戏需要指针锁定与全屏权限；allow-same-origin 保证 localStorage 数据管理可用
   frame.setAttribute("sandbox", "allow-scripts allow-forms allow-modals allow-popups allow-same-origin allow-downloads allow-pointer-lock allow-presentation allow-orientation-lock");
   $("placeholder").classList.add("hidden");
-  frame.src = `http://127.0.0.1:${loadedPort}/index.html?dev=${encodeURIComponent(d.id)}`;
-  // iframe 重新加载后 document 重建，若正处于沉浸模式需重新注入铺满样式
-  frame.addEventListener("load", () => { if (immersive) applyImmersiveWebWidth(true); }, { once: true });
+  const want = `http://127.0.0.1:${loadedPort}/index.html?dev=${encodeURIComponent(d.id)}`;
+  const onLoaded = () => {
+    if (immersive) injectImmersiveStyle(frame);
+    // P1-09：页面就绪后自动从磁盘快照恢复（页面已有数据则跳过），并开启周期回存
+    storageOp("restore", { port: loadedPort, auto: true }).catch(() => {});
+    startStorageAutoSave();
+  };
+  // 只有 src 未设置（首次加载）才导航；同标签再次进入只切换显隐（现场保留）
+  if (!frame.dataset.src) {
+    frame.dataset.src = want;
+    frame.src = want;
+    frame.addEventListener("load", onLoaded, { once: true });
+  } else if (frame.dataset.src !== want) {
+    try { frame.contentWindow.location.replace(want); } catch { frame.src = want; }
+    frame.dataset.src = want;
+    frame.addEventListener("load", onLoaded, { once: true });
+  } else {
+    onLoaded();
+  }
+  showActiveFrame();
   $("stState").textContent = "运行中";
   $("stageTip").textContent = `正在运行 ${loadedInfo ? loadedInfo.fileName : "APK"}`;
+}
+
+// 应用数据操作走主进程存储代理（审查 P1-09：file:// 外壳跨源读不到 iframe
+// 的 localStorage；代理端点按包隔离、持久化到 userData，重启保留、两包互不覆盖）
+async function storageOp(op, extra) {
+  if (!loadedPort && !(extra && extra.port)) throw new Error("未加载应用");
+  return await window.sim.storageOp(op, Object.assign({ port: loadedPort }, extra || {}));
+}
+// 周期回存：每 15 秒把页面 localStorage 沉淀到磁盘快照（页面已有数据时 restore 会跳过）
+function startStorageAutoSave() {
+  if (startStorageAutoSave._t) return;
+  startStorageAutoSave._t = setInterval(() => {
+    if (runMode !== "web" || !loadedPort || !loadedInfo) return;
+    storageOp("export", { port: loadedPort }).catch(() => {});
+  }, 15000);
+  window.addEventListener("beforeunload", () => {
+    try { navigator.sendBeacon; } catch {}
+    if (loadedPort) storageOp("export", { port: loadedPort }).catch(() => {});
+  });
+}
+const tabFrames = new Map(); // tabId -> iframe
+function ensureTabFrame(key) {
+  let f = tabFrames.get(key);
+  if (f && document.contains(f)) return f;
+  f = document.createElement("iframe");
+  f.title = "APK 应用";
+  $("viewport").insertBefore(f, $("appFrame").nextSibling);
+  tabFrames.set(key, f);
+  return f;
+}
+function destroyTabFrame(key) {
+  const f = tabFrames.get(key);
+  if (f) { try { f.src = "about:blank"; } catch {} f.remove(); tabFrames.delete(key); }
+}
+function showActiveFrame() {
+  // 主 iframe（#appFrame）从 HTML 里带进来，仅作占位/兜底：
+  // 有标签页 iframe 时全部隐藏，只显示当前活动标签的 iframe
+  const keep = activeTabId || "__main__";
+  for (const [k, f] of tabFrames) f.classList.toggle("hidden", k !== keep);
+  $("appFrame").classList.add("hidden");
+}
+function reloadActiveFrame() {
+  const f = activeFrame();
+  if (!f || !f.dataset.src) return loadIntoFrame();
+  try { f.contentWindow.location.replace(f.dataset.src); } catch { f.src = f.dataset.src; }
+}
+function injectImmersiveStyle(frame, on) {
+  try {
+    const doc = frame && frame.contentDocument;
+    if (!doc || !doc.head) return;
+    let tag = doc.getElementById("phonebox-immersive-style");
+    if (on !== false && immersive) {
+      if (!tag) {
+        tag = doc.createElement("style");
+        tag.id = "phonebox-immersive-style";
+        tag.textContent = "#app{max-width:none !important;width:100% !important;padding-left:8px !important;padding-right:8px !important}";
+        doc.head.appendChild(tag);
+      }
+    } else if (tag) tag.remove();
+  } catch {}
+}
+// 兼容旧入口：applyImmersiveWebWidth 改为对所有活动标签 iframe 生效
+function applyImmersiveWebWidth(on) {
+  for (const f of tabFrames.values()) injectImmersiveStyle(f, on);
+  injectImmersiveStyle($("appFrame"), on);
 }
 
 // 多标签：id -> { id, info, port }
 const tabs = new Map();
 let activeTabId = null;
+
+// 当前活动的 web 视图（标签 iframe 优先，主 iframe 兜底）
+function activeFrame() {
+  return tabFrames.get(activeTabId || "__main__") || $("appFrame");
+}
 
 async function renderTabs() {
   const bar = $("tabbar");
@@ -328,7 +414,12 @@ async function renderTabs() {
   const list = await window.sim.sessionList().catch(() => []);
   // 同步本地记录（有些标签是命令行参数打开时建的）
   for (const t of list) if (!tabs.has(t.id)) tabs.set(t.id, t);
-  for (const id of [...tabs.keys()]) if (!list.some(t => t.id === id)) tabs.delete(id);
+  for (const id of [...tabs.keys()]) {
+    if (!list.some(t => t.id === id)) {
+      tabs.delete(id);
+      destroyTabFrame(id); // 会话已不在主进程：iframe 一并销毁
+    }
+  }
   tabs.forEach((t, id) => {
     const b = document.createElement("button");
     b.className = "apk-tab" + (id === activeTabId ? " active" : "");
@@ -338,11 +429,21 @@ async function renderTabs() {
       e.stopPropagation();
       await window.sim.sessionClose(id);
       tabs.delete(id);
+      destroyTabFrame(id);
       if (activeTabId === id) {
         activeTabId = null;
         const next = tabs.keys().next().value;
         if (next) await switchTab(next);
-        else { loadedInfo = null; loadedPort = 0; $("appFrame").src = "about:blank"; $("placeholder").classList.remove("hidden"); }
+        else {
+          // 审查 P1-04：关掉最后一页必须清空路径/信息面板/端口，
+          // 否则残留的 currentApkPath 仍会被原生模式拿去安装
+          loadedInfo = null; loadedPort = 0; currentApkPath = null;
+          $("appFrame").src = "about:blank";
+          $("apkInfo").hidden = true;
+          $("stState").textContent = "待命";
+          $("stPort").textContent = "—";
+          $("placeholder").classList.remove("hidden");
+        }
       }
       renderTabs();
     };
@@ -361,7 +462,7 @@ async function switchTab(id) {
   loadedPort = r.port;
   renderApkInfo(r.info);
   $("stPort").textContent = "127.0.0.1:" + r.port;
-  loadIntoFrame();
+  loadIntoFrame(); // 已有该标签的 iframe 时只切换显隐，不重载（P2-23）
   renderTabs();
 }
 
@@ -395,14 +496,17 @@ function initButtons() {
   $("btnReload").onclick = () => {
     if (!loadedInfo) return toast("还没加载 APK");
     toast("重新加载…");
-    loadIntoFrame();
+    const f = activeFrame();
+    if (f.dataset.src) { try { f.src = f.dataset.src; } catch {} }
+    else loadIntoFrame();
   };
-  $("btnClear").onclick = () => {
+  // 应用数据操作走主进程存储代理 storageOp（模块作用域，见 tabFrames 上方）
+  $("btnClear").onclick = async () => {
     if (!loadedInfo) return toast("还没加载 APK");
     try {
-      const w = $("appFrame").contentWindow;
-      if (w && w.localStorage) { w.localStorage.clear(); toast("已清除该应用的本地数据"); loadIntoFrame(); }
-      else toast("无法访问应用存储");
+      const r = await storageOp("clear");
+      if (r && r.ok) { toast("已清除该应用的本地数据"); reloadActiveFrame(); }
+      else toast("清除失败");
     } catch (e) { toast("清除失败：" + e.message); }
   };
   $("btnLan").onclick = async () => {
@@ -429,20 +533,25 @@ function initButtons() {
     else if (r.msg) toast("截图失败：" + r.msg);
   };
   // 录屏：CDP 帧 → 离屏 canvas → MediaRecorder
-  let rec = null;
+  // 审查 P1-08：每次录制是独立会话对象，回调闭包持有自己的会话；
+  // 停止时等 MediaRecorder 吐出尾块（onstop 后 chunks 才完整）再保存；停止中禁止重入。
+  let rec = null;          // 当前录制会话（null = 未在录）
+  let recStopping = false; // 停止收尾中，禁止再点开始
   const recCanvas = document.createElement("canvas");
   const rctx = recCanvas.getContext("2d");
-  const recImage = new Image();
   window.sim.onRecFrame((b64) => {
-    if (!rec) return;
-    recImage.onload = () => {
-      if (!rec) return;
-      recCanvas.width = recImage.naturalWidth; recCanvas.height = recImage.naturalHeight;
-      rctx.drawImage(recImage, 0, 0);
+    const r = rec;
+    if (!r) return;
+    const im = new Image();
+    im.onload = () => {
+      if (rec !== r) return; // 会话已结束，迟到帧丢弃
+      recCanvas.width = im.naturalWidth; recCanvas.height = im.naturalHeight;
+      rctx.drawImage(im, 0, 0);
     };
-    recImage.src = "data:image/jpeg;base64," + b64;
+    im.src = "data:image/jpeg;base64," + b64;
   });
   $("btnRec").onclick = async () => {
+    if (recStopping) return;
     if (!rec) {
       if (typeof MediaRecorder === "undefined" || !recCanvas.captureStream) {
         return toast("当前环境不支持录屏");
@@ -456,9 +565,14 @@ function initButtons() {
         rec = { mr: new MediaRecorder(stream, mime ? { mimeType: mime } : {}), chunks: [], tracks: [] };
         rec.mr.ondataavailable = e => { if (e.data && e.data.size) rec && rec.chunks.push(e.data); };
         rec.mr.onstop = async () => {
-          const chunks = rec ? rec.chunks : [];
-          rec = null;
+          const sess = rec;
+          recStopping = true;
+          if (sess) for (const t of sess.tracks) { try { t.stop(); } catch {} }
           await window.sim.recordStop();
+          const chunks = sess ? sess.chunks : [];
+          rec = null;
+          recStopping = false;
+          $("btnRec").textContent = "⏺ 录屏";
           if (!chunks.length) return toast("没有录到画面");
           const blob = new Blob(chunks, { type: "video/webm" });
           const buf = await blob.arrayBuffer();
@@ -474,28 +588,25 @@ function initButtons() {
         toast("录屏中…再次点击停止并保存");
       } catch (e) {
         rec = null; await window.sim.recordStop();
+        $("btnRec").textContent = "⏺ 录屏";
         toast("录屏启动失败：" + e.message);
       }
     } else {
-      const r = rec;
-      rec = null;
-      $("btnRec").textContent = "⏺ 录屏";
-      r.mr.stop();
-      r.tracks.forEach(t => t.stop());
+      // 只发 stop()：onstop 回调负责等尾块齐了再保存、最后才释放会话
+      $("btnRec").textContent = "⏳ 收尾中…";
+      rec.mr.stop();
     }
   };
   $("btnExportData").onclick = async () => {
     if (!loadedInfo) return toast("还没加载 APK");
     try {
-      const w = $("appFrame").contentWindow;
-      const ls = w && w.localStorage ? w.localStorage : null;
-      if (!ls) return toast("无法访问应用存储");
+      const r = await storageOp("export", { port: loadedPort });
+      if (!r || !r.ok) throw new Error((r && r.msg) || "读取失败");
       const data = { schema: "phonebox-snapshot/1", exportedAt: new Date().toISOString(),
-        origin: $("appFrame").src, localStorage: {} };
-      for (let i = 0; i < ls.length; i++) { const k = ls.key(i); data.localStorage[k] = ls.getItem(k); }
-      const r = await window.sim.saveSnapshot(JSON.stringify(data, null, 2));
-      if (r.ok) toast("已导出 " + Object.keys(data.localStorage).length + " 项数据");
-      else if (r.msg) toast("导出失败：" + r.msg);
+        package: loadedInfo.package || null, localStorage: r.data };
+      const sr = await window.sim.saveSnapshot(JSON.stringify(data, null, 2));
+      if (sr.ok) toast("已导出 " + Object.keys(r.data || {}).length + " 项数据");
+      else if (sr.msg) toast("导出失败：" + sr.msg);
     } catch (e) { toast("导出失败：" + e.message); }
   };
   $("btnImportData").onclick = async () => {
@@ -505,18 +616,16 @@ function initButtons() {
     try {
       const d = JSON.parse(r.data);
       if (!d.localStorage || typeof d.localStorage !== "object") throw new Error("快照内容不对");
-      const w = $("appFrame").contentWindow;
-      if (!w || !w.localStorage) throw new Error("无法访问应用存储");
-      for (const [k, v] of Object.entries(d.localStorage)) w.localStorage.setItem(k, v);
-      toast("已导入 " + Object.keys(d.localStorage).length + " 项数据，即将重载");
-      setTimeout(() => loadIntoFrame(), 400);
+      const ir = await storageOp("restore", { port: loadedPort, data: d.localStorage });
+      if (ir && ir.ok) toast("已导入 " + ir.restored + " 项数据，即将重载");
+      else toast("导入失败：" + ((ir && ir.msg) || "未知错误"));
     } catch (e) { toast("导入失败：" + e.message); }
   };
   $("chkRotate").onchange = e => { $("device").classList.toggle("rotate", e.target.checked); fitDevice(); };
   $("chkZoom").onchange = fitDevice;
   window.addEventListener("resize", fitDevice);
-  $("navBack").onclick = () => { try { $("appFrame").contentWindow.history.back(); } catch {} };
-  $("navHome").onclick = () => { try { $("appFrame").contentWindow.location.reload(); } catch {} };
+  $("navBack").onclick = () => { try { activeFrame().contentWindow.history.back(); } catch {} };
+  $("navHome").onclick = () => reloadActiveFrame();
   $("navRecents").onclick = () => toast("最近任务（当前版本暂不实现多任务切换）");
 
   // 拖拽 APK 进来
@@ -550,34 +659,37 @@ window.addEventListener("DOMContentLoaded", async () => {
   initButtons();
   tickClock();
   setInterval(tickClock, 20000);
+  // 审查 P2-23：启动兜底轮询与 apk-loaded 事件都可能在同一会话上触发导航，
+  // 用会话 ID 去重，避免重复加载丢现场
+  let startupApplied = false;
+  const applyCurrent = (cur) => {
+    if (!cur || !cur.ok || startupApplied) return false;
+    startupApplied = true;
+    loadedPort = cur.port;
+    renderApkInfo(cur.info);
+    $("stPort").textContent = "127.0.0.1:" + cur.port;
+    if (cur.id) rememberTab(cur.id, cur.info, cur.port);
+    loadIntoFrame();
+    return true;
+  };
   window.sim.getCurrent().then((cur) => {
-    if (cur && cur.ok) {
-      loadedPort = cur.port;
-      renderApkInfo(cur.info);
-      $("stPort").textContent = "127.0.0.1:" + cur.port;
-      loadIntoFrame();
-      return;
-    }
+    if (applyCurrent(cur)) return;
     // 主进程可能仍在解析 APK（较慢时 getCurrent 会先拿到空），
     // 这里轮询几次，避免因时序错位导致 APK 永远加载不上。
     let tries = 0;
     const retry = () => {
-      if (++tries > 20) return;
+      if (startupApplied || ++tries > 20) return;
       setTimeout(() => {
         window.sim.getCurrent().then((c2) => {
-          if (c2 && c2.ok) {
-            loadedPort = c2.port;
-            renderApkInfo(c2.info);
-            $("stPort").textContent = "127.0.0.1:" + c2.port;
-            loadIntoFrame();
-          } else retry();
+          if (!applyCurrent(c2)) retry();
         });
       }, 250);
     };
     retry();
   });
   window.sim.onApkLoaded((payload) => {
-    if (!payload) return;
+    if (!payload || startupApplied) return;
+    startupApplied = true;
     loadedPort = payload.port;
     renderApkInfo(payload.info);
     $("stPort").textContent = "127.0.0.1:" + payload.port;
@@ -627,11 +739,14 @@ function setNativeStage(stage, desc) {
 
 function setRunMode(mode) {
   runMode = mode;
+  // P1-17：切换运行系统时重置帧尺寸缓存并暂停输入（旧尺寸对新画面无意义）
+  resetFrameSizeCache();
   document.querySelectorAll(".ms-btn").forEach(b => b.classList.toggle("active", b.dataset.mode === mode));
   const nativeOn = mode === "native", iosOn = mode === "ios";
   $("nativePanel").classList.toggle("hidden", !nativeOn);
   $("iosPanel").classList.toggle("hidden", !iosOn);
-  $("appFrame").classList.toggle("hidden", nativeOn || iosOn);
+  $("appFrame").classList.add("hidden");
+  for (const f of tabFrames.values()) f.classList.toggle("hidden", nativeOn || iosOn);
   // iOS 与原生模式共用画面元素（两者不同时激活）
   $("nativeFrame").classList.toggle("hidden", !(nativeOn || iosOn));
   if (!nativeOn) {
@@ -698,7 +813,7 @@ function startIosFrames() {
         $("nativeFrame").src = url;
         if (!iosFrame) {
           iosFrame = await window.sim.iosFrameSize().catch(() => ({ w: 1170, h: 2532 }));
-          frameSizeCache = iosFrame;
+          frameSizeCache = iosFrame; frameSizeMode = "ios";
           drawMapGuide(); updateMapReadout();
         }
       }
@@ -771,6 +886,7 @@ function initIosButtons() {
   const setNativeMode = async (m) => {
     if (nativeMode === m) return;
     nativeMode = m;
+    resetFrameSizeCache(); // P1-17：手机↔手表切换后帧尺寸必然变化
     const r = await window.sim.nativeSetMode(m);
     $("btnNativeModePhone").classList.toggle("active", m === "phone");
     $("btnNativeModeWatch").classList.toggle("active", m === "watch");
@@ -805,7 +921,10 @@ async function renderNativePanel() {
   const c = p.components || {};
   const isWatch = nativeMode === "watch";
   const imgOk = isWatch ? !!c.watchImage : !!c.systemImage;
-  const avdOk = !!(p.avd && p.avd.exists && String(p.avd.name).includes(isWatch ? "watch" : "phonebox"));
+  // 审查 P1-06：就绪判定与主进程统一 —— 用后端精确匹配后的 avd.exists，
+  // 前端只做白名单核对（接受旧名 androidbox），不再用 includes 模糊匹配
+  const OWN_AVD = { phone: ["phonebox", "androidbox"], watch: ["phonebox_watch"] };
+  const avdOk = !!(p.avd && p.avd.exists && (OWN_AVD[isWatch ? "watch" : "phone"].includes(String(p.avd.name)) || p.avd.name === null));
   const vOk = !!(p.virtualization && p.virtualization.available);
   setNpRow("npDotVirt", "npVirt", vOk,
     vOk ? ("可用（" + p.virtualization.accel + "）") : (p.virtualization.hint || "不可用"));
@@ -845,23 +964,33 @@ async function nativeStart() {
   try { r = await window.sim.nativeStart(); }
   catch (e) { r = { ok: false, msg: e.message || String(e) }; }
   clearTimeout(stepTimer);
-  nativeBusy = false;
-  if (btn) { btn.disabled = false; btn.textContent = "启动 Android 模拟器"; }
   if (!r.ok) {
-    setNativeStage("error", "启动失败：" + (r.msg || "未知错误"));
-    toast("启动失败：" + r.msg);
+    nativeBusy = false;
+    if (btn) { btn.disabled = false; btn.textContent = nativeMode === "watch" ? "启动手表模拟器" : "启动 Android 模拟器"; }
+    if (r.cancelled) { setNativeStage("idle", "启动已取消。"); toast("启动已取消"); }
+    else {
+      setNativeStage("error", "启动失败：" + (r.msg || "未知错误"));
+      toast("启动失败：" + r.msg);
+    }
     renderNativePanel();
     return;
   }
-  // 阶段 3：安装并运行应用
+  // 阶段 3：安装并运行应用（审查 P1-15：nativeBusy 保持到安装结束，防连点/竞态）
   setNativeStage("installing", "模拟器已就绪，正在安装并运行应用…");
-  if (currentApkPath) {
-    const ir = await window.sim.nativeInstallLaunch(currentApkPath);
-    toast(ir.ok ? ir.msg : "安装/启动失败：" + ir.msg);
-    if (!ir.ok) setNativeStage("error", "安装失败：" + (ir.msg || "未知错误"));
-  } else {
-    setNativeStage("idle", "Android 已启动，请先在上方选择要运行的 APK，然后再次点击启动。");
-    toast("Android 已启动，请先在上方选择要运行的 APK");
+  try {
+    if (currentApkPath && loadedInfo && loadedInfo.kind === "apk") {
+      const ir = await window.sim.nativeInstallLaunch(currentApkPath);
+      toast(ir.ok ? ir.msg : "安装/启动失败：" + ir.msg);
+      if (!ir.ok) setNativeStage("error", "安装失败：" + (ir.msg || "未知错误"));
+    } else if (currentApkPath) {
+      setNativeStage("idle", "当前标签不是 Android APK，原生模式仅能启动模拟器；请在原生面板手动选择 APK。");
+    } else {
+      setNativeStage("idle", "Android 已启动，请先在上方选择要运行的 APK，然后再次点击启动。");
+      toast("Android 已启动，请先在上方选择要运行的 APK");
+    }
+  } finally {
+    nativeBusy = false;
+    if (btn) { btn.disabled = false; btn.textContent = nativeMode === "watch" ? "启动手表模拟器" : "启动 Android 模拟器"; }
   }
   $("placeholder").classList.add("hidden");
   renderNativePanel();
@@ -911,8 +1040,8 @@ function drawMapGuide() {
   // 仅原生模式 + 非沉浸显示校准框；沉浸是纯净画面，不要绿框
   if (runMode !== "native" || immersive) { if (guide) guide.classList.add("hidden"); return; }
   if (!img || !guide || !frameSizeCache) return;
-  const r = img.getBoundingClientRect();
-  const a = window.Mapping.activeRect(r.width, r.height, frameSizeCache.w, frameSizeCache.h, mapCfg);
+  // 与画面同在旋转容器内：用未变换的本尺寸，避免机身旋转时外接盒宽高互换导致绿框错位
+  const a = window.Mapping.activeRect(img.clientWidth, img.clientHeight, frameSizeCache.w, frameSizeCache.h, mapCfg);
   if (!a) return;
   guide.style.left = a.x + "px"; guide.style.top = a.y + "px";
   guide.style.width = a.w + "px"; guide.style.height = a.h + "px";
@@ -925,8 +1054,7 @@ function updateMapReadout(extra) {
   const img = $("nativeFrame");
   let act = "—";
   if (img && frameSizeCache) {
-    const r = img.getBoundingClientRect();
-    const a = window.Mapping.activeRect(r.width, r.height, frameSizeCache.w, frameSizeCache.h, mapCfg);
+    const a = window.Mapping.activeRect(img.clientWidth, img.clientHeight, frameSizeCache.w, frameSizeCache.h, mapCfg);
     if (a) act = `${Math.round(a.w)}×${Math.round(a.h)} @${Math.round(a.x)},${Math.round(a.y)}`;
   }
   el.textContent = `画面 ${f} | 有效区 ${act}${extra ? " | " + extra : ""}`;
@@ -992,25 +1120,50 @@ function initMapControls() {
 }
 
 // 游戏输入转发（原生模式）
+// 审查 P1-17：帧尺寸缓存按运行模式（native / ios）隔离，切换时重置，
+// 避免 iOS 与 Android 共用缓存导致切回后点击坐标按另一系统的尺寸换算。
 let frameSizeCache = null;
+let frameSizeMode = null;
+function resetFrameSizeCache() { frameSizeCache = null; frameSizeMode = null; }
+async function ensureFrameSize() {
+  const want = runMode === "ios" ? "ios" : "native";
+  if (!frameSizeCache || frameSizeMode !== want) {
+    const f = want === "ios"
+      ? await window.sim.iosFrameSize().catch(() => ({ w: 1170, h: 2532 }))
+      : await window.sim.nativeFrameSize();
+    if (f && f.w && f.h) { frameSizeCache = f; frameSizeMode = want; }
+  }
+  return frameSizeCache;
+}
 (function initGameInput() {
   const img = $("nativeFrame");
   if (!img) return;
-  let down = null;
+  let down = null; // 审查 P1-16：按下只记录起点；抬起时按距离/时长互斥发送一种操作
 
-  const toDevice = async (ev) => {
+  // 机身旋转（CSS rotate 90deg）时 getBoundingClientRect 返回的是外接盒：
+  // 宽高互换，点击坐标必须逆变换回画面本地坐标再映射（审查 P2-25）
+  const isRotated = () => {
+    const dev = $("device");
+    return !!(dev && dev.classList.contains("rotate"));
+  };
+  const toDevice = (ev) => {
     const r = img.getBoundingClientRect();
     if (!frameSizeCache || !r.width || !r.height) return null;
-    const px = ev.clientX - r.left, py = ev.clientY - r.top;
-    return window.Mapping.toDevice(px, py, r.width, r.height,
+    let px = ev.clientX - r.left, py = ev.clientY - r.top;
+    let boxW = r.width, boxH = r.height;
+    if (isRotated()) {
+      const t = px; px = py; py = boxW - t; // 外接盒 → 本地坐标（顺时针 90° 的逆变换）
+      boxW = r.height; boxH = r.width;
+    }
+    return window.Mapping.toDevice(px, py, boxW, boxH,
       frameSizeCache.w, frameSizeCache.h, mapCfg);
   };
   const showCross = (dev) => {
     const cross = $("mapCross");
     if (immersive) return; // 沉浸模式不显示点击准星，保持纯净画面
     if (!cross || !frameSizeCache || !mapCfg.showCross) return;
-    const r = img.getBoundingClientRect();
-    const s = window.Mapping.toScreen(dev.x, dev.y, r.width, r.height,
+    // 准星/映射框与画面同在旋转元素内：用未变换的本尺寸（clientWidth）换算
+    const s = window.Mapping.toScreen(dev.x, dev.y, img.clientWidth, img.clientHeight,
       frameSizeCache.w, frameSizeCache.h, mapCfg);
     if (!s) return;
     cross.style.left = s.x + "px"; cross.style.top = s.y + "px";
@@ -1018,42 +1171,58 @@ let frameSizeCache = null;
     clearTimeout(showCross._t);
     showCross._t = setTimeout(() => cross.classList.add("hidden"), 1500);
   };
+  const send = (kind, a, b, c, d) => {
+    if (runMode === "ios") {
+      if (kind === "tap" || kind === "longpress") window.sim.iosInput("tap", { x: a, y: b }).catch(() => {});
+      else window.sim.iosInput("swipe", { from: [a, b], to: [c, d] }).catch(() => {});
+    } else {
+      window.sim.nativeInput(kind, a, b, c, d).catch(() => {});
+    }
+  };
 
   img.addEventListener("pointerdown", async (e) => {
     if (runMode !== "native" && runMode !== "ios") return;
-    if (!frameSizeCache) frameSizeCache = runMode === "ios"
-      ? await window.sim.iosFrameSize().catch(() => ({ w: 1170, h: 2532 }))
-      : await window.sim.nativeFrameSize();
-    const p = await toDevice(e);
+    if (down) return; // 多指：只认第一根手指，后续忽略
+    await ensureFrameSize();
+    const p = toDevice(e);
     if (!p) return;
     e.preventDefault();
-    img.setPointerCapture && img.setPointerCapture(e.pointerId);
-    down = { x: p.x, y: p.y, t: Date.now() };
-    showCross(p);
-    updateMapReadout(`点击 → ${p.x},${p.y}`);
-    if (runMode === "ios") {
-      window.sim.iosInput("tap", { x: p.x, y: p.y }).catch(() => {});
-    } else {
-      window.sim.nativeInput("tap", p.x, p.y).catch(() => {});
-    }
+    try { img.setPointerCapture && img.setPointerCapture(e.pointerId); } catch {}
+    down = { id: e.pointerId, x: p.x, y: p.y, t: Date.now() };
+    updateMapReadout(`按下 → ${p.x},${p.y}`);
   });
 
   img.addEventListener("pointerup", async (e) => {
-    if ((runMode !== "native" && runMode !== "ios") || !down) return;
+    if ((runMode !== "native" && runMode !== "ios") || !down || down.id !== e.pointerId) return;
     const start = down;
     down = null;
-    const p = await toDevice(e);
+    await ensureFrameSize();
+    const p = toDevice(e);
     if (!p) return;
     const dist = Math.hypot(p.x - start.x, p.y - start.y);
+    const held = Date.now() - start.t;
+    e.preventDefault();
     if (dist > 24) {
-      e.preventDefault();
-      if (runMode === "ios") {
-        window.sim.iosInput("swipe", { from: [start.x, start.y], to: [p.x, p.y] }).catch(() => {});
-      } else {
-        window.sim.nativeInput("swipe", start.x, start.y, p.x, p.y).catch(() => {});
-      }
+      showCross(p);
+      send("swipe", start.x, start.y, p.x, p.y);
+      updateMapReadout(`滑动 → ${start.x},${start.y}→${p.x},${p.y}`);
+    } else if (held >= 500) {
+      // 长按：原地 swipe 800ms 模拟（adb input 无独立 longpress）
+      showCross(start);
+      send("longpress", start.x, start.y);
+      updateMapReadout(`长按 → ${start.x},${start.y}`);
+    } else {
+      showCross(start);
+      send("tap", start.x, start.y);
+      updateMapReadout(`点击 → ${start.x},${start.y}`);
     }
   });
+
+  // 取消（手指滑出/系统打断/窗口失焦）：丢弃手势，不补发任何操作
+  const cancelGesture = (e) => { if (down && (!e || down.id === e.pointerId)) down = null; };
+  img.addEventListener("pointercancel", cancelGesture);
+  img.addEventListener("pointerleave", cancelGesture);
+  window.addEventListener("blur", () => cancelGesture());
 
   // 键盘按键映射：方向键/WASD/空格/回车/返回等常用游戏键
   const KEYMAP = {
@@ -1071,11 +1240,11 @@ let frameSizeCache = null;
     window.sim.nativeInput("key", code).catch(() => {});
   });
 
-  // 画面尺寸缓存：进入原生模式或每次帧到达时刷新
+  // 画面尺寸缓存：进入原生模式或每次帧到达时刷新（P1-17：同时记录所属模式）
   window.addEventListener("native-frame-ready", () => {
     window.sim.nativeFrameSize().then(f => {
-      if (f && (!frameSizeCache || f.w !== frameSizeCache.w || f.h !== frameSizeCache.h)) {
-        frameSizeCache = f; drawMapGuide(); updateMapReadout();
+      if (f && f.w && f.h && (frameSizeMode !== "native" || !frameSizeCache || f.w !== frameSizeCache.w || f.h !== frameSizeCache.h)) {
+        frameSizeCache = f; frameSizeMode = "native"; drawMapGuide(); updateMapReadout();
       }
     }).catch(() => {});
   });
@@ -1111,8 +1280,9 @@ document.querySelectorAll(".ms-btn").forEach(b => {
 });
 $("btnNativeStart").onclick = () => nativeStart();
 $("btnNativeStop").onclick = async () => {
-  await window.sim.nativeStop();
-  toast("原生模拟器已停止");
+  const r = await window.sim.nativeStop();
+  resetFrameSizeCache();
+  toast(r && r.ok === false ? ("停止失败：" + (r.msg || "未知错误")) : "原生模拟器已停止");
   renderNativePanel();
 };
 $("btnNativeSlim").onclick = async () => {

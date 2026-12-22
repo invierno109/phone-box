@@ -15,8 +15,13 @@ if not exist "node_modules\electron\dist\electron.exe" (
   exit /b 1
 )
 
+REM Remote debugging is OFF by default (a debug port lets any local process drive
+REM the app). To enable it for development, set PHONEBOX_DEBUG_PORT=9333 first.
+set DEBUGFLAG=
+if not "%PHONEBOX_DEBUG_PORT%"=="" set DEBUGFLAG=--remote-debugging-port=%PHONEBOX_DEBUG_PORT%
+
 if "%~1"=="" (
-  node_modules\electron\dist\electron.exe . --remote-debugging-port=9333
+  node_modules\electron\dist\electron.exe . %DEBUGFLAG%
 ) else (
-  node_modules\electron\dist\electron.exe . "%~1" --remote-debugging-port=9333
+  node_modules\electron\dist\electron.exe . "%~1" %DEBUGFLAG%
 )

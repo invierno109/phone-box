@@ -36,6 +36,85 @@ check("识别 bplist00 magic", p.parseBinaryPlist(Buffer.from("bplist00" + "0".r
 check("非 bplist 返回 null", p.parseBinaryPlist(Buffer.from("<?xml version=1.0?>")) === null);
 check("parsePlist 分派 XML", p.parsePlist(Buffer.from('<plist><dict><key>A</key><string>B</string></dict></plist>')).A === "B");
 
+// —— 测试端 bplist 序列化器：构造与 XML 版内容一致的二进制 plist，验证解析等价 ——
+function makeBplist(rootValue) {
+  const objs = [];
+  function add(buf) { objs.push(buf); return objs.length - 1; }
+  function intBuf(v) { // 独立整数对象
+    if (v < 256) return Buffer.concat([Buffer.from([0x10]), Buffer.from([v])]);
+    const b = Buffer.alloc(5); b[0] = 0x11; b.writeUInt16BE(v, 1); return b;
+  }
+  function strBuf(s) {
+    const nb = Buffer.from(s, "ascii");
+    if (nb.length < 15) return Buffer.concat([Buffer.from([0x50 | nb.length]), nb]);
+    return Buffer.concat([Buffer.from([0x5f]), intBuf(nb.length), nb]);
+  }
+  function enc(v) {
+    if (v === true) return add(Buffer.from([0x09]));
+    if (v === false) return add(Buffer.from([0x08]));
+    if (typeof v === "string") return add(strBuf(v));
+    if (typeof v === "number") return add(intBuf(v));
+    if (Array.isArray(v)) {
+      const ids = v.map(enc);
+      const body = Buffer.from(ids);
+      if (ids.length < 15) return add(Buffer.concat([Buffer.from([0x80 | ids.length]), body]));
+      return add(Buffer.concat([Buffer.from([0x8f]), intBuf(ids.length), body]));
+    }
+    if (v && typeof v === "object") {
+      const keys = Object.keys(v);
+      const kid = keys.map((k) => enc(k));
+      const vid = keys.map((k) => enc(v[k]));
+      const body = Buffer.from([...kid, ...vid]);
+      if (keys.length < 15) return add(Buffer.concat([Buffer.from([0xd0 | keys.length]), body]));
+      return add(Buffer.concat([Buffer.from([0xdf]), intBuf(keys.length), body]));
+    }
+    return add(Buffer.from([0x00]));
+  }
+  const top = enc(rootValue);
+  const n = objs.length;
+  const dataBuf = Buffer.concat(objs);
+  const offSize = dataBuf.length < 256 ? 1 : 2;
+  const offsets = [];
+  let off = 8;
+  for (const b of objs) { offsets.push(off); off += b.length; }
+  const tableOff = off;
+  const table = Buffer.alloc(n * offSize);
+  offsets.forEach((o, i) => {
+    if (offSize === 1) table[i] = o; else table.writeUInt16BE(o, i * 2);
+  });
+  const trailer = Buffer.alloc(32);
+  trailer[6] = offSize; trailer[7] = 1; // refSize=1（对象数 <256）
+  trailer.writeUInt32BE(n, 12); // numObjects（8 字节字段的高 4 字节为 0）
+  trailer.writeUInt32BE(top, 20); // top
+  trailer.writeUInt32BE(tableOff, 28); // offsetTableOffset
+  return Buffer.concat([Buffer.from("bplist00", "ascii"), dataBuf, table, trailer]);
+}
+
+const bpRoot = {
+  CFBundleIdentifier: "com.example.game",
+  CFBundleVersion: 88,
+  UIRequiredDeviceCapabilities: ["arm64"],
+  Nested: { flag: true, off: false },
+};
+const parsedBp = p.parseBinaryPlist(makeBplist(bpRoot));
+check("bplist 包名", parsedBp && parsedBp.CFBundleIdentifier === "com.example.game", JSON.stringify(parsedBp && parsedBp.CFBundleIdentifier));
+check("bplist 整数", parsedBp && parsedBp.CFBundleVersion === 88);
+check("bplist 数组", parsedBp && Array.isArray(parsedBp.UIRequiredDeviceCapabilities) && parsedBp.UIRequiredDeviceCapabilities[0] === "arm64");
+check("bplist 嵌套字典", parsedBp && parsedBp.Nested && parsedBp.Nested.flag === true && parsedBp.Nested.off === false, JSON.stringify(parsedBp && parsedBp.Nested));
+// 与 XML 版等价：同一内容两种编码，parsePlist 分派后结果一致
+const xmlSame = '<?xml version="1.0"?><plist version="1.0"><dict>' +
+  '<key>CFBundleIdentifier</key><string>com.example.game</string>' +
+  '<key>CFBundleVersion</key><integer>88</integer>' +
+  '<key>UIRequiredDeviceCapabilities</key><array><string>arm64</string></array>' +
+  '<key>Nested</key><dict><key>flag</key><true/><key>off</key><false/></dict>' +
+  '</dict></plist>';
+check("二进制与 XML 解析等价",
+  JSON.stringify(parsedBp) === JSON.stringify(p.parseXmlPlist(xmlSame)));
+// 长字符串（≥15 字节，走 0x5f 扩展长度）路径
+const longStr = "abcdefghijklmnopqrstuvwxyz";
+const parsedLong = p.parseBinaryPlist(makeBplist({ K: longStr }));
+check("bplist 扩展长度字符串", parsedLong && parsedLong.K === longStr, parsedLong && parsedLong.K);
+
 console.log("\n=== JSON5（HAP）===");
 const j5 = `{
   // 应用配置

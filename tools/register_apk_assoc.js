@@ -39,13 +39,35 @@ function regQuery(key, value) {
 
 function uninstall() {
   console.log("==> 移除 .apk 的「打开方式」关联");
-  // 删 .apk 下的 OpenWithProgids 值（保留 .apk 扩展名本身的其他设置）
+  // 只删「自己写入的值」：值名恰好是 PhoneBox.Apk 的才删，
+  // 绝不动 .apk 键里其它程序写入的默认值/关联（审查 P1-18）
   try { reg(["delete", KEY.extOpenWith, "/v", PROGID, "/f"]); console.log("    已移除 .apk\\OpenWithProgids\\" + PROGID); } catch {}
+  try { reg(["delete", KEY.ext, "/v", PROGID, "/f"]); console.log("    已移除 .apk\\" + PROGID); } catch {}
   try { reg(["delete", KEY.prog, "/f"]); console.log("    已移除 ProgID " + PROGID); } catch {}
-  // 若 .apk 扩展名下只剩空壳，一并清掉
+  // 仅当 .apk 扩展名键确实只剩空壳（本程序留下的空 OpenWithProgids 子键）时才删除，
+  // 其它程序在 .apk 上有默认值或任何自有值时保留，避免误删别人的关联
   try {
-    const q = execFileSync("reg", ["query", KEY.ext, "/s"], { stdio: "pipe" }).toString();
-    if (!q.includes(PROGID)) { reg(["delete", KEY.ext, "/f"]); console.log("    已移除空的 .apk 扩展名键"); }
+    const top = execFileSync("reg", ["query", KEY.ext], { stdio: "pipe" }).toString();
+    const lines = top.split(/\r?\n/);
+    // reg query 输出：子键行以 HKEY_ 开头；值行缩进 4 空格且非 HKEY_
+    const subLines = lines.filter(l => l.trim().startsWith("HKEY_"));
+    const valueLines = lines.filter(l => /^\s{4}\S/.test(l) && !l.trim().startsWith("HKEY_"));
+    const hasDefault = valueLines.some(l => /\(Default\)/.test(l));
+    const ourValues = valueLines.some(l => l.trim().startsWith(PROGID));
+    const otherValues = valueLines.some(l => !/\(Default\)/.test(l) && !l.trim().startsWith(PROGID));
+    const openWithEmpty = (() => {
+      try {
+        const q = execFileSync("reg", ["query", KEY.extOpenWith], { stdio: "pipe" }).toString();
+        return !q.split(/\r?\n/).some(l => /^\s{4}\S/.test(l));
+      } catch { return true; }
+    })();
+    const onlyOurShells = subLines.every(s => s.trim().toLowerCase() === KEY.extOpenWith.toLowerCase());
+    if (!ourValues && !hasDefault && !otherValues && onlyOurShells && (subLines.length === 0 || (subLines.length === 1 && openWithEmpty))) {
+      reg(["delete", KEY.ext, "/f"]);
+      console.log("    已移除空的 .apk 扩展名键");
+    } else {
+      console.log("    .apk 键上还有其它程序的设置，已保留");
+    }
   } catch {}
   console.log("[完成] 关联已移除");
 }

@@ -57,7 +57,7 @@ function makeServer(getCtx) {
       const ctx = getCtx();
       const zip = ctx && (ctx.zip || ctx);
       if (!zip) { res.writeHead(503); res.end("no package loaded"); return; }
-      const root = (ctx && ctx.root) || "assets/public";
+      const root = ctx && ctx.root != null ? String(ctx.root) : "assets/public";
       const entry = (ctx && ctx.entryHtml) || "index.html";
       let urlPath = decodeURIComponent(req.url.split("?")[0]);
       if (urlPath === "/") urlPath = "/" + entry;
@@ -77,9 +77,20 @@ function makeServer(getCtx) {
         res.end(buf);
         return;
       }
-      const buf = await zip.read(target);
       const ext = path.extname(target).toLowerCase();
-      res.writeHead(200, { "Content-Type": MIME[ext] || "application/octet-stream", "Cache-Control": "no-store" });
+      const mime = MIME[ext] || "application/octet-stream";
+      // 大资源（≥2MB）走流式管道，不整块进内存（审查 P2-31）
+      if (zip.readStream && zip.sizeOf && zip.sizeOf(target) >= 2 * 1024 * 1024) {
+        try {
+          const stream = await zip.readStream(target);
+          res.writeHead(200, { "Content-Type": mime, "Cache-Control": "no-store" });
+          stream.pipe(res);
+          stream.on("error", () => { try { res.destroy(); } catch {} });
+          return;
+        } catch { /* 流式失败回退整块读取 */ }
+      }
+      const buf = await zip.read(target);
+      res.writeHead(200, { "Content-Type": mime, "Cache-Control": "no-store" });
       res.end(buf);
     } catch (e) {
       res.writeHead(500); res.end(String(e && e.message || e));
@@ -108,8 +119,55 @@ img{width:100vw;height:100vh;object-fit:contain;display:block}
 </body></html>`;
 }
 
+// 共享抓帧循环：整窗只截一次，fan-out 给所有观看者；
+// 慢连接（res.write 返回 false）直接丢帧不排队，避免内存堆积拖垮主进程
+let lanFrameTimer = null;
+let lanFrameBusy = false;
+
+function lanBroadcast(jpegBuf) {
+  const header = "--frame\r\nContent-Type: image/jpeg\r\nContent-Length: " + jpegBuf.length + "\r\n\r\n";
+  for (const res of lanStreams) {
+    try {
+      if (res.writableEnded || res.destroyed) { lanStreams.delete(res); continue; }
+      res.write(header);
+      res.write(jpegBuf);
+      res.write("\r\n");
+    } catch {
+      lanStreams.delete(res);
+      try { res.destroy(); } catch {}
+    }
+  }
+}
+
+function lanFrameLoop() {
+  if (lanFrameTimer) return;
+  const tick = async () => {
+    if (!lanServer) { lanFrameTimer = null; return; }
+    if (!lanStreams.size || lanFrameBusy) { return; }
+    if (!lanWin || lanWin.isDestroyed()) {
+      for (const res of lanStreams) { try { res.end(); } catch {} }
+      lanStreams.clear();
+      return;
+    }
+    lanFrameBusy = true;
+    try {
+      const img = await lanWin.capturePage();
+      lanBroadcast(img.toJPEG(60));
+    } catch {
+      // 抓帧失败：结束所有流连接，客户端会看到断流而不是假死
+      for (const res of lanStreams) { try { res.end(); } catch {} }
+    } finally {
+      lanFrameBusy = false;
+    }
+  };
+  lanFrameTimer = setInterval(tick, 500);
+}
+
 function startLanServer(win) {
-  if (lanServer) return { ok: true, port: lanPort, token: lanToken };
+  if (lanServer) {
+    lanWin = win;
+    return Promise.resolve({ ok: true, port: lanPort, token: lanToken, ips: localIPs(), urls: localIPs().map(ip => `http://${ip}:${lanPort}/?t=${lanToken}`) });
+  }
   // 投屏服务绑 0.0.0.0，口令是唯一门槛 —— 必须用密码学随机数
   lanToken = crypto.randomBytes(9).toString("hex");
   lanWin = win;
@@ -127,21 +185,10 @@ function startLanServer(win) {
         "Content-Type": "multipart/x-mixed-replace; boundary=frame",
         "Cache-Control": "no-store",
       });
-      let alive = true;
       lanStreams.add(res);
-      req.on("close", () => { alive = false; lanStreams.delete(res); });
-      const push = async () => {
-        if (!alive || !lanWin || lanWin.isDestroyed()) { lanStreams.delete(res); return; }
-        try {
-          const img = await lanWin.capturePage();
-          if (!alive) return;
-          const buf = img.toJPEG(60);
-          res.write("--frame\r\nContent-Type: image/jpeg\r\nContent-Length: " + buf.length + "\r\n\r\n");
-          res.write(buf); res.write("\r\n");
-        } catch { lanStreams.delete(res); return; }
-        if (alive) setTimeout(push, 400);
-      };
-      push();
+      req.on("close", () => { lanStreams.delete(res); });
+      res.on("error", () => { lanStreams.delete(res); });
+      lanFrameLoop();
       return;
     }
     res.writeHead(404); res.end("not found");
@@ -149,12 +196,16 @@ function startLanServer(win) {
   return new Promise((resolve) => {
     lanServer.listen(0, "0.0.0.0", () => {
       lanPort = lanServer.address().port;
-      resolve({ ok: true, port: lanPort, token: lanToken });
+      resolve({
+        ok: true, port: lanPort, token: lanToken, ips: localIPs(),
+        urls: localIPs().map(ip => `http://${ip}:${lanPort}/?t=${lanToken}`),
+      });
     });
   });
 }
 
 function stopLanServer() {
+  if (lanFrameTimer) { clearInterval(lanFrameTimer); lanFrameTimer = null; }
   if (lanServer) {
     // close() 不切断活动连接：先逐个结束，推流循环才会随之停
     for (const res of lanStreams) { try { res.end(); } catch {} }
@@ -188,7 +239,8 @@ ipcMain.handle("lan-info", async () => ({
 async function openSession(apkPath) {
   const zip = await openApk(apkPath);
   try {
-    const info = await inspectPackage(apkPath);
+    // 复用同一个 zip 句柄做元数据解析（此前二次 open 导致 IPA/HAP 关标签后句柄泄漏）
+    const info = await inspectPackage(apkPath, zip);
     if (info.iconEntry) {
       try {
         const buf = await zip.read(info.iconEntry);
@@ -199,7 +251,7 @@ async function openSession(apkPath) {
     const id = "tab" + (++sessionSeq);
     const srv = makeServer(() => {
       const s = sessions.get(id);
-      return s ? { zip: s.zip, root: s.info.webRoot || "assets/public", entryHtml: s.info.entryHtml || "index.html" } : null;
+      return s ? { zip: s.zip, root: s.info.webRoot != null ? s.info.webRoot : "assets/public", entryHtml: s.info.entryHtml || "index.html" } : null;
     });
     const port = await new Promise((resolve, reject) => {
       srv.on("error", reject);
@@ -246,6 +298,87 @@ ipcMain.handle("session-list", async () =>
   [...sessions.values()].map(s => ({ id: s.id, name: s.info.fileName, package: s.info.package, port: s.port })));
 ipcMain.handle("session-activate", async (_e, id) => activateSession(id));
 ipcMain.handle("session-close", async (_e, id) => closeSession(id));
+
+// ── 应用数据代理（审查 P1-09）──────────────────────────────
+// file:// 外壳读不到跨源 iframe 的 localStorage。改为：主进程用 webFrameMain
+// 在目标帧自身上下文里执行明确的读写脚本；快照按「包名」持久化到
+// userData/storage/，端口变化/重启后仍可恢复，两个包互不覆盖。
+function sessionByPort(port) {
+  for (const s of sessions.values()) if (s.port === Number(port)) return s;
+  return null;
+}
+function storageKeyFor(info) {
+  const base = (info && (info.package || info.fileName)) || "unknown";
+  return String(base).replace(/[^\w.-]+/g, "_").slice(0, 80);
+}
+function storageFile(info) {
+  return path.join(app.getPath("userData"), "storage", storageKeyFor(info) + ".json");
+}
+function findAppFrame(senderWC, port) {
+  try {
+    const origin = "http://127.0.0.1:" + port + "/";
+    return senderWC.mainFrame.framesInSubtree.find(f => f.url && f.url.startsWith(origin)) || null;
+  } catch { return null; }
+}
+const DUMP_JS = "JSON.stringify(Object.fromEntries(Object.keys(localStorage).map(k => [k, localStorage.getItem(k)])))";
+
+function persistDump(info, dumpObj) {
+  try {
+    const f = storageFile(info);
+    fs.mkdirSync(path.dirname(f), { recursive: true });
+    fs.writeFileSync(f, JSON.stringify({ schema: "phonebox-storage/1", savedAt: new Date().toISOString(), data: dumpObj }, null, 2));
+    return true;
+  } catch { return false; }
+}
+
+ipcMain.handle("storage-op", async (evt, op, extra) => {
+  if (!fromShell(evt)) return { ok: false, msg: "调用来源不受信" };
+  const port = Number(extra && extra.port);
+  const s = sessionByPort(port);
+  if (!s) return { ok: false, msg: "会话不存在" };
+  const frame = findAppFrame(evt.sender, port);
+  if (!frame) return { ok: false, msg: "应用页面尚未加载" };
+  try {
+    if (op === "dump" || op === "export") {
+      const txt = await frame.executeJavaScript(DUMP_JS, true);
+      const obj = JSON.parse(String(txt || "{}"));
+      if (op === "export") persistDump(s.info, obj);
+      return { ok: true, data: obj };
+    }
+    if (op === "clear") {
+      await frame.executeJavaScript("localStorage.clear(); 1", true);
+      try { fs.unlinkSync(storageFile(s.info)); } catch {}
+      return { ok: true };
+    }
+    if (op === "restore") {
+      // auto：页面已有数据则不覆盖（避免每次进入标签都把恢复当默认动作强灌）
+      let data = extra && extra.data;
+      if (extra && extra.auto && !data) {
+        const cur = JSON.parse(String(await frame.executeJavaScript(DUMP_JS, true) || "{}"));
+        if (Object.keys(cur).length) return { ok: true, restored: 0, skipped: true };
+      }
+      if (!data) {
+        try { data = JSON.parse(fs.readFileSync(storageFile(s.info), "utf8")).data; } catch { return { ok: false, msg: "没有可用快照" }; }
+      }
+      if (!data || typeof data !== "object") return { ok: false, msg: "快照内容无效" };
+      const keys = Object.keys(data).slice(0, 2000);
+      // 键值全部 JSON 序列化后传入脚本，杜绝注入
+      const pairs = keys.map(k => [String(k), data[k] == null ? null : String(data[k])]);
+      await frame.executeJavaScript(
+        "(() => { const p = " + JSON.stringify(pairs) + ";" +
+        " for (const [k, v] of p) { if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, v); } " +
+        " return Object.keys(p).length; })()", true);
+      const n = keys.length;
+      if (n) {
+        try { frame.executeJavaScript("location.reload()", true); } catch {}
+      }
+      return { ok: true, restored: n };
+    }
+    return { ok: false, msg: "未知操作" };
+  } catch (e) {
+    return { ok: false, msg: String(e && e.message || e).slice(0, 200) };
+  }
+});
 
 const APP_NAME = "手机盒子";
 const APP_ID = "PhoneBox";
@@ -333,7 +466,8 @@ ipcMain.handle("load-apk-path", async (evt, p) => {
 
 ipcMain.handle("get-current", async () => {
   if (!currentInfo) return { ok: false };
-  return { ok: true, info: currentInfo, port: serverPort };
+  const s = [...sessions.values()].find(x => x.zip === currentZip);
+  return { ok: true, id: s ? s.id : null, info: currentInfo, port: serverPort };
 });
 
 ipcMain.handle("open-external", async (evt, url) => {
@@ -364,22 +498,34 @@ ipcMain.handle("save-screenshot", async (evt, dataUrl) => {
 
 // 录屏：CDP screencast 抓帧 → 渲染层 canvas → MediaRecorder
 let recWin = null;
+let recListener = null; // 同一时刻只允许一个 screencast 监听器，防止反复启停累积
+function detachRecordListener() {
+  if (recWin && !recWin.isDestroyed() && recListener) {
+    try { recWin.webContents.debugger.removeListener("message", recListener); } catch {}
+  }
+  recListener = null;
+}
 ipcMain.handle("record-start", async (evt) => {
   const win = BrowserWindow.fromWebContents(evt.sender);
   try {
-    if (!recWin) {
-      win.webContents.debugger.attach("1.3");
+    if (recWin !== win || !recListener) {
+      detachRecordListener();
+      try { win.webContents.debugger.attach("1.3"); } catch {} // 已附加时 attach 抛错，忽略
       recWin = win;
-      win.webContents.debugger.on("message", (_e, method, params) => {
+      recListener = (_e, method, params) => {
         if (method !== "Page.screencastFrame") return;
         const s = recWin;
-        if (s && !s.isDestroyed()) s.webContents.send("rec-frame", params.data);
+        if (!s || s.isDestroyed()) return;
+        s.webContents.send("rec-frame", params.data);
         try {
           s.webContents.debugger.sendCommand("Page.screencastFrameAck", { sessionId: params.sessionId });
         } catch {}
-      });
+      };
+      win.webContents.debugger.on("message", recListener);
+      // 窗口关闭时释放录屏状态，避免残留 recWin 指向已销毁窗口
+      win.once("closed", () => { detachRecordListener(); recWin = null; });
     }
-    win.webContents.debugger.sendCommand("Page.startScreencast", {
+    await win.webContents.debugger.sendCommand("Page.startScreencast", {
       format: "jpeg", quality: 70, everyNthFrame: 2,
     });
     return { ok: true };
@@ -389,10 +535,11 @@ ipcMain.handle("record-start", async (evt) => {
 ipcMain.handle("record-stop", async () => {
   try {
     if (recWin && !recWin.isDestroyed()) {
-      recWin.webContents.debugger.sendCommand("Page.stopScreencast");
+      await recWin.webContents.debugger.sendCommand("Page.stopScreencast");
       recWin.webContents.debugger.detach();
     }
   } catch {}
+  detachRecordListener();
   recWin = null;
   return { ok: true };
 });
@@ -450,22 +597,42 @@ const native = require("./native");
 let nativeTimer = null;
 let frameStop = null;
 // P5：帧回传性能统计与自适应节奏
-let perf = { frames: 0, lastMs: 0, avgMs: 0, bytes: 0, fps: 0, interval: 400 };
+let perf = { frames: 0, lastMs: 0, avgMs: 0, bytes: 0, fps: 0, interval: 400, fpsAt: 0, fpsCount: 0 };
 let lastTickAt = 0;
+// 启动流程的「纪元」：停止/切模式会推进纪元，使旧的 native-start 在
+// 每个 await 之后自我作废（审查 P1-15：启动中切换后旧任务仍继续）
+let nativeEpoch = 0;
 
 function nativeWin(evt) { return BrowserWindow.fromWebContents(evt.sender); }
 
-ipcMain.handle("native-probe", async () => native.probe());
+// 敏感 IPC 统一护栏：只接受主框架（preload 只注入主框架，子帧无通道）
+// 且来自本应用自身文档的调用；参数由各自 handler 再做类型校验。
+function fromShell(evt) {
+  try {
+    const wc = evt.sender;
+    if (!wc || wc.isDestroyed()) return false;
+    const url = wc.getURL() || "";
+    return url.startsWith("file://") || url.startsWith("about:");
+  } catch { return false; }
+}
 
-// 切换手机/手表 AVD 模式（切换前会停止当前模拟器）
-ipcMain.handle("native-set-mode", async (_evt, next) => {
+ipcMain.handle("native-probe", async (evt) => {
+  if (!fromShell(evt)) return { ok: false, msg: "调用来源不受信" };
+  return native.probe();
+});
+
+// 切换手机/手表 AVD 模式（切换前会停止当前模拟器；作废进行中的启动流程）
+ipcMain.handle("native-set-mode", async (evt, next) => {
+  if (!fromShell(evt)) return { ok: false, msg: "调用来源不受信" };
+  const m = next === "watch" ? "watch" : "phone";
   const cur = native.getMode();
-  if (cur !== next && native.isEmulatorRunning()) {
+  nativeEpoch++; // 旧启动任务作废
+  if (cur !== m && native.isEmulatorRunning()) {
     stopNativeFrames();
     stopNotificationRelay();
-    native.stopEmulator();
+    await native.stopEmulator();
   }
-  native.setMode(next);
+  native.setMode(m);
   return { ok: true, mode: native.getMode(), probe: native.probe() };
 });
 
@@ -483,6 +650,7 @@ ipcMain.handle("native-setup-watch", async () => {
 });
 
 ipcMain.handle("native-start", async (evt) => {
+  if (!fromShell(evt)) return { ok: false, msg: "调用来源不受信" };
   const win = nativeWin(evt);
   const probe = native.probe();
   const isWatch = native.getMode() === "watch";
@@ -497,13 +665,24 @@ ipcMain.handle("native-start", async (evt) => {
     const c = await native.createAvd();
     if (!c.ok) return { ok: false, msg: "创建 AVD 失败：" + c.out };
   }
+  const myEpoch = nativeEpoch;
+  const cancelled = () => nativeEpoch !== myEpoch;
   const s = native.startEmulator();
   if (!s.ok) return { ok: false, msg: s.msg };
-  // 等待系统启动（首次约 30~60 秒，异步不冻结窗口）
-  const b = await native.waitBoot(180000);
+  // 等待系统启动（首次约 30~60 秒，异步不冻结窗口；停止/切模式可取消）
+  const b = await native.waitBoot(180000, cancelled);
+  if (cancelled()) return { ok: false, msg: "启动已取消（模式切换或停止）", cancelled: true };
   if (!b.ok) return { ok: false, msg: "Android 启动失败：" + b.msg };
-  // 降低分辨率以加快屏幕回传
-  try { native.setScreenSize(540, 1200); } catch {}
+  // 分辨率按模式：手机降回传压力 540×1200；手表保持表盘原生方形
+  try {
+    if (isWatch) {
+      const size = await native.screenSize();
+      if (!size || size.w !== size.h) await native.setScreenSize(384, 384);
+    } else {
+      await native.setScreenSize(540, 1200);
+    }
+  } catch {}
+  if (cancelled()) return { ok: false, msg: "启动已取消（模式切换或停止）", cancelled: true };
   // 启动屏幕帧循环
   startNativeFrames(win);
   startNotificationRelay(win);
@@ -511,21 +690,40 @@ ipcMain.handle("native-start", async (evt) => {
 });
 
 ipcMain.handle("native-install-launch", async (evt, apkPath) => {
+  if (!fromShell(evt)) return { ok: false, msg: "调用来源不受信" };
+  if (typeof apkPath !== "string" || !/^(?:[A-Za-z]:\\|\\\\)/.test(apkPath) || !fs.existsSync(apkPath)) {
+    return { ok: false, msg: "APK 路径无效" };
+  }
+  // 只允许安装仍打开着的会话对应的包（审查 P1-04：关标签后残留路径仍可安装）
+  let match = null;
+  for (const s of sessions.values()) { if (s.path === apkPath) { match = s; break; } }
+  if (!match) return { ok: false, msg: "该安装包对应的标签已关闭，请重新打开后再安装" };
+  if (match.info && match.info.kind && match.info.kind !== "apk") {
+    return { ok: false, msg: "原生模式仅支持 Android APK，该文件是 " + match.info.kind.toUpperCase() + " 包" };
+  }
   if (!native.isEmulatorRunning()) return { ok: false, msg: "原生模拟器未运行" };
   return await native.installAndLaunch(apkPath);
 });
 
-ipcMain.handle("native-stop", async () => {
+ipcMain.handle("native-stop", async (evt) => {
+  if (!fromShell(evt)) return { ok: false, msg: "调用来源不受信" };
+  nativeEpoch++; // 作废进行中的启动流程
   stopNativeFrames();
   stopNotificationRelay();
-  native.stopEmulator();
-  return { ok: true };
+  return await native.stopEmulator();
 });
 
-ipcMain.handle("native-packages", async () => native.listPackages());
+ipcMain.handle("native-packages", async (evt) => {
+  if (!fromShell(evt)) return [];
+  return await native.listPackages();
+});
 
-ipcMain.handle("native-apply-profile", async (_evt, w, h, density) => {
-  return native.applyDeviceProfile(Number(w) || 540, Number(h) || 1200, Number(density) || 320);
+ipcMain.handle("native-apply-profile", async (evt, w, h, density) => {
+  if (!fromShell(evt)) return { ok: false, msg: "调用来源不受信" };
+  const nw = Math.max(200, Math.min(2000, Number(w) || 540));
+  const nh = Math.max(200, Math.min(2000, Number(h) || 1200));
+  const nd = Math.max(80, Math.min(640, Number(density) || 320));
+  return await native.applyDeviceProfile(nw, nh, nd);
 });
 
 ipcMain.handle("native-perf", async () => ({
@@ -539,26 +737,36 @@ ipcMain.handle("native-perf", async () => ({
 
 ipcMain.handle("native-slim", async () => native.slimAvd());
 
-// 游戏输入转发：点击 / 滑动 / 按键 → adb input（节流防抖）
-let lastInputAt = 0;
-ipcMain.handle("native-input", async (_evt, kind, a, b, c, d) => {
-  const now = Date.now();
-  // 按键不节流（游戏需要连击）；指针类限制 40ms
-  if ((kind === "tap" || kind === "swipe") && now - lastInputAt < 40) return { ok: true, skipped: true };
-  lastInputAt = now;
-  try { return native.sendInput(kind, a, b, c, d); }
+// 游戏输入转发：点击 / 滑动 / 长按 / 按键 → adb input（异步不阻塞）
+// 审查 P1-16：此前对 tap/swipe 做 40ms 节流，快速连打或点+滑紧随会被静默丢弃；
+// 渲染层已保证每个手势只发一种操作，这里不再节流（adb 异步，无堆积风险）。
+ipcMain.handle("native-input", async (evt, kind, a, b, c, d) => {
+  if (!fromShell(evt)) return { ok: false, msg: "调用来源不受信" };
+  if (typeof a !== "number" || typeof b !== "number" || !Number.isFinite(a) || !Number.isFinite(b) ||
+      ((kind === "swipe") && (typeof c !== "number" || typeof d !== "number" || !Number.isFinite(c) || !Number.isFinite(d)))) {
+    return { ok: false, msg: "输入坐标无效" };
+  }
+  try { return await native.sendInput(kind, a, b, c, d); }
   catch (e) { return { ok: false, msg: e.message }; }
 });
 
-ipcMain.handle("native-frame-size", async () => native.frameSize());
+ipcMain.handle("native-frame-size", async (evt) => {
+  if (!fromShell(evt)) return null;
+  return await native.frameSize();
+});
 
 // ═══════════════════════════════════════════════════════════
 // iOS 运行时（解耦）：盒子不含固件，只探测 + 调用外部运行时
 // ═══════════════════════════════════════════════════════════
-function runCmd(cmd, args, timeout) {
+// 执行外部命令（cmd 形如 { file, args }）。第二参数是超时毫秒。
+// 批处理（.bat/.cmd）经 cmd.exe /c 转发 —— Node ≥22 直接 spawn 会 EINVAL。
+function runCmd(cmd, timeoutMs) {
   return new Promise((resolve) => {
     try {
-      const p = spawn(cmd.file, cmd.args, { windowsHide: true, timeout: timeout || 20000 });
+      const bat = /\.bat$|\.cmd$/i.test(cmd.file);
+      const file = bat ? "cmd.exe" : cmd.file;
+      const argv = bat ? ["/c", cmd.file].concat(cmd.args || []) : (cmd.args || []);
+      const p = spawn(file, argv, { windowsHide: true, timeout: timeoutMs || 20000 });
       let out = "", err = "";
       p.stdout && p.stdout.on("data", d => out += d.toString());
       p.stderr && p.stderr.on("data", d => err += d.toString());
@@ -581,9 +789,18 @@ ipcMain.handle("ios-open-docs", async () => {
 });
 
 // 一键自动安装运行时：后台执行脚本，不阻塞界面（仅按钮点击时调用，启动时不自动跑）
+function findIosInstallScript() {
+  // 开发版在仓库 tools/ 下；打包版（electron-builder）经 extraResources 落在 resourcesPath
+  const cands = [
+    path.join(__dirname, "..", "tools", "install-ios-runtime.ps1"),
+    path.join(process.resourcesPath || "", "install-ios-runtime.ps1"),
+  ];
+  for (const c of cands) { try { if (c && fs.existsSync(c)) return c; } catch {} }
+  return null;
+}
 ipcMain.handle("ios-auto-install", async () => {
-  const script = path.join(__dirname, "..", "tools", "install-ios-runtime.ps1");
-  if (!fs.existsSync(script)) return { ok: false, msg: "安装脚本不存在" };
+  const script = findIosInstallScript();
+  if (!script) return { ok: false, msg: "安装脚本不存在" };
   const p = spawn("powershell.exe", [
     "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script,
   ], { detached: true, stdio: "ignore", windowsHide: true });
@@ -611,7 +828,7 @@ ipcMain.handle("ios-start", async () => {
   const p = ios.probeRuntime();
   if (!p.found || !p.phoneReady) return { ok: false, msg: p.missing.join("；") };
   if (iosRunning) return { ok: true, msg: "已在运行" };
-  const r = await runCmd(ios.launchCommand(p.root, p.phone), 30000);
+  const r = await runCmd(ios.launchCommand(p.root, p.phone, p.launcher), 30000);
   iosRunning = r.ok || iosRunning;
   return { ok: r.ok, msg: r.ok ? "iOS 虚拟机已启动（首次可能需十几分钟）" : (r.err || r.msg || "启动失败") };
 });
@@ -619,9 +836,10 @@ ipcMain.handle("ios-start", async () => {
 ipcMain.handle("ios-stop", async () => {
   const p = ios.probeRuntime();
   if (!p.found) return { ok: false, msg: "运行时未安装" };
-  const r = await runCmd(ios.stopCommand(p.root), 30000);
-  iosRunning = false;
-  return { ok: r.ok, msg: r.ok ? "已停止" : (r.err || r.msg || "停止失败") };
+  const r = await runCmd(ios.stopCommand(p.root, p.launcher), 30000);
+  // 停止失败时不谎报已停止（审查 P1-10：保持运行状态，用户可重试）
+  if (r.ok) iosRunning = false;
+  return { ok: r.ok, running: iosRunning, msg: r.ok ? "已停止" : (r.err || r.msg || "停止失败") };
 });
 
 ipcMain.handle("ios-status", async () => ({ running: iosRunning }));
@@ -674,14 +892,39 @@ ipcMain.handle("native-install-sdk", async () => {
   }
 });
 
-ipcMain.handle("native-remove-image", async () => {
+// 删除系统镜像：只删「当前模式对应的镜像」，且删除前检查是否有其它 AVD
+// 依赖该镜像（手机/手表镜像可能被 Android Studio 等外部 AVD 共享）。
+// 优先走 sdkmanager --uninstall（正规卸载），失败才回退删目录，且仅在
+// 没有任何外部 AVD 依赖时允许回退（审查 P0-01：手表模式曾误删手机共享镜像）。
+ipcMain.handle("native-remove-image", async (evt) => {
+  if (!fromShell(evt)) return { ok: false, msg: "调用来源不受信" };
   if (!native.PATHS) return { ok: false, msg: "未找到 Android SDK" };
   if (native.isEmulatorRunning()) return { ok: false, msg: "请先停止模拟器" };
   try {
-    const dir = native.PATHS.systemImage;
-    if (!require("fs").existsSync(dir)) return { ok: true, msg: "镜像本就不存在" };
-    require("fs").rmSync(dir, { recursive: true, force: true });
-    return { ok: true, msg: "系统镜像已删除" };
+    const mode = native.getMode();
+    const dir = native.imageDir(mode);
+    if (!fs.existsSync(dir)) return { ok: true, msg: "当前模式的镜像本就不存在" };
+    // 找出所有依赖该镜像目录的 AVD（含本程序自有的与外部第三方 AVD）
+    const users = native.avdsUsingImage(dir);
+    const ownNames = new Set(native.avdNames("phone").concat(native.avdNames("watch")));
+    const foreign = users.filter(n => !ownNames.has(n));
+    if (foreign.length) {
+      return { ok: false, msg: `其它模拟器（${foreign.join("、")}）也依赖该镜像，删除会影响它们，已阻止` };
+    }
+    // 本程序自有 AVD 仍在用该镜像时给出提示但允许删除（回到面板可重新下载）
+    const pkg = native.imagePkg(mode);
+    if (fs.existsSync(native.PATHS.sdkmanager)) {
+      const r = await native.runAsync("cmd.exe", ["/c", native.PATHS.sdkmanager, "--uninstall", pkg], 240000);
+      if (r.ok || !fs.existsSync(dir)) return { ok: true, msg: "系统镜像已卸载" };
+      return { ok: false, msg: "sdkmanager 卸载失败：" + String(r.err || r.out || "").slice(0, 200) };
+    }
+    // 没有 sdkmanager 时才手动删目录，且仅限本程序镜像路径下的目录
+    const root = path.join(native.SDK, "system-images");
+    if (!path.normalize(dir).toLowerCase().startsWith(path.normalize(root).toLowerCase())) {
+      return { ok: false, msg: "镜像路径异常，拒绝删除" };
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+    return { ok: true, msg: "系统镜像已删除" + (users.length ? `（原依赖它的自有 AVD 需在面板重新创建）` : "") };
   } catch (e) {
     return { ok: false, msg: e.message };
   }
@@ -700,15 +943,21 @@ ipcMain.handle("native-frame-off", async () => {
 function startNativeFrames(win) {
   stopNativeFrames();
   if (!win || win.isDestroyed()) return;
-  perf = { frames: 0, lastMs: 0, avgMs: 0, bytes: 0, fps: 0, interval: 250 };
+  // 会话状态：frameStop 置 alive=false，旧 tick 在下一个检查点自我退出
   let alive = true;
+  let capturing = false;
   frameStop = () => { alive = false; };
+  perf = { frames: 0, lastMs: 0, avgMs: 0, bytes: 0, fps: 0, interval: 400, fpsAt: Date.now(), fpsCount: 0 };
   const tick = async () => {
+    nativeTimer = null;
+    if (!alive || win.isDestroyed()) return;
+    if (capturing) { nativeTimer = setTimeout(tick, 200); return; } // 重入保险：延后再试
+    capturing = true;
     const t0 = Date.now();
+    let gotFrame = false;
     try {
-      const buf = native.captureScreen();
-      // 模拟器未就绪时 captureScreen 返回 null —— 不能 return，
-      // 否则递归调度被跳过、抓帧永久停死（表现为画面黑屏 + 尚未开始回传）
+      const buf = await native.captureScreen();
+      // 模拟器未就绪时 captureScreen 返回 null —— 不算失败，等下一轮
       if (buf) {
         // contextBridge 的回调参数不支持直接传 Uint8Array，
         // 且 PNG 体积过大（760KB/帧）。这里用 Electron 内置 nativeImage 转成
@@ -716,12 +965,19 @@ function startNativeFrames(win) {
         const jpg = nativeImage.createFromBuffer(buf).toJPEG(60);
         if (jpg && jpg.length) {
           win.webContents.send("native-frame", jpg.toString("base64"));
+          gotFrame = true;
           perf.frames++;
           perf.bytes = jpg.length;
           perf.lastMs = Date.now() - t0;
           perf.avgMs = perf.avgMs ? Math.round(perf.avgMs * 0.8 + perf.lastMs * 0.2) : perf.lastMs;
-          perf.fps = perf.avgMs ? Math.round(1000 / (perf.avgMs + Math.max(50, 250 - perf.avgMs))) : 0;
-          // P5：自适应节奏 —— 抓帧耗时接近/超过间隔时放宽间隔，避免任务堆积
+          // fps 按时间窗口实测（审查 P2-27：此前由 avgMs 公式推算，与真实回传速率脱节）
+          perf.fpsCount++;
+          const now = Date.now();
+          if (now - perf.fpsAt >= 1000) {
+            perf.fps = Math.round(perf.fpsCount * 1000 / (now - perf.fpsAt));
+            perf.fpsAt = now; perf.fpsCount = 0;
+          }
+          // 自适应节奏 —— 抓帧耗时接近/超过间隔时放宽间隔，避免任务堆积
           if (perf.lastMs > perf.interval * 0.85) {
             perf.interval = Math.min(1200, perf.interval + 100);
           } else if (perf.lastMs < perf.interval * 0.4 && perf.interval > 300) {
@@ -731,11 +987,14 @@ function startNativeFrames(win) {
       }
     } catch (e) {
       if (process.env.AB_DEBUG) console.log("[native-frame] 错误:", e && e.message);
+    } finally {
+      capturing = false;
     }
-    // P5：递归调度而非固定 setInterval —— 抓帧耗时与轮询间隔不再叠加。
-    // 目标周期 250ms；受 screencap 本身限制，实际约 1~2 fps。
+    // 递归调度（审查 P2-27：目标周期此前写死 250，perf.interval 从未生效）。
+    // 取不到帧时退避到 2s，避免设备离线时空转抢占 adb。
+    const nextDelay = gotFrame ? perf.interval : Math.max(perf.interval, 2000);
     if (alive && !win.isDestroyed()) {
-      nativeTimer = setTimeout(tick, Math.max(50, 250 - perf.lastMs));
+      nativeTimer = setTimeout(tick, Math.max(50, nextDelay - (gotFrame ? perf.lastMs : 0)));
     }
   };
   tick();
@@ -748,11 +1007,13 @@ let seenNotifKeys = new Set();
 function startNotificationRelay(win) {
   stopNotificationRelay();
   seenNotifKeys = new Set();
-  const poll = () => {
-    if (!win || win.isDestroyed()) return;
+  let polling = false;
+  const poll = async () => {
+    if (!win || win.isDestroyed() || polling) return;
+    polling = true;
     try {
-      const list = native.readNotifications();
-      for (const n of list) {
+      const list = await native.readNotifications();
+      for (const n of list || []) {
         if (seenNotifKeys.has(n.key)) continue;
         seenNotifKeys.add(n.key);
         // 防长时间运行无限增长：保留最近 500 个 key（Set 按插入序迭代）
@@ -769,7 +1030,7 @@ function startNotificationRelay(win) {
         // 同时在设备外壳内显示横幅
         win.webContents.send("native-notification", n);
       }
-    } catch {}
+    } catch {} finally { polling = false; }
   };
   poll();
   notifTimer = setInterval(poll, 2500);

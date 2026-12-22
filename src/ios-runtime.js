@@ -81,14 +81,31 @@ function ctlCommand(root, args) {
   };
 }
 
+/** 按启动器实际类型构造命令：.cmd/.bat 交给调用方经 cmd.exe /c 转发，
+ *  .ps1 走 powershell（审查 P1-10：此前写死 vphone.cmd，探测到 .ps1 时必失败；
+ *  且 Node ≥22 直接 spawn .cmd 会 EINVAL）。launcher 缺省时回退探测。 */
+function launcherCommand(root, launcher) {
+  let l = launcher;
+  if (!l) l = ["vphone.cmd", "vphone.ps1"].map(n => path.join(root, n)).find(fs.existsSync);
+  if (!l) l = path.join(root, "vphone.cmd"); // 保持旧行为兜底，调用方负责报错
+  if (/\.ps1$/i.test(l)) {
+    return { file: "powershell.exe", args: ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", l] };
+  }
+  return { file: l, args: [] };
+}
+
 /** 生成启动虚拟机的命令行 */
-function launchCommand(root, phoneDir) {
-  return { file: path.join(root, "vphone.cmd"), args: ["-VM", phoneDir] };
+function launchCommand(root, phoneDir, launcher) {
+  const c = launcherCommand(root, launcher);
+  c.args = c.args.concat(["-VM", phoneDir]);
+  return c;
 }
 
 /** 停止命令 */
-function stopCommand(root) {
-  return { file: path.join(root, "vphone.cmd"), args: ["-Stop"] };
+function stopCommand(root, launcher) {
+  const c = launcherCommand(root, launcher);
+  c.args = c.args.concat(["-Stop"]);
+  return c;
 }
 
 /** 截图命令：ctl -Screenshot <jpg> */

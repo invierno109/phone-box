@@ -37,6 +37,8 @@ contextBridge.exposeInMainWorld("sim", {
   // 应用数据快照
   saveSnapshot: (data) => ipcRenderer.invoke("save-snapshot", data),
   loadSnapshot: () => ipcRenderer.invoke("load-snapshot"),
+  // 应用存储代理（跨源 iframe 的 localStorage 读写，按包持久化）
+  storageOp: (op, extra) => ipcRenderer.invoke("storage-op", op, extra),
   // 原生模式
   nativeProbe: () => ipcRenderer.invoke("native-probe"),
   nativeStart: () => ipcRenderer.invoke("native-start"),

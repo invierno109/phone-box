@@ -33,10 +33,59 @@ function copyDir(src, dst) {
   }
 }
 
-log("==> 准备目标目录");
-rmrf(OUT);
-fs.mkdirSync(OUT, { recursive: true });
+// ── 目标目录护栏（审查 P0-03：此前接受任意 OUT 且在复制前直接递归清空） ──
+const BUILD_MARK = "phonebox-build.json"; // 生成标识：证明该目录由本脚本产出
+function assertSafeOut(out) {
+  const root = path.parse(out).root;
+  if (out === root) throw new Error(`拒绝以文件系统根为目标: ${out}`);
+  if (path.normalize(out) === path.normalize(SRC)) throw new Error("拒绝以源码目录本身为目标");
+  // 目标是源码目录的上级 → 清体会连带删掉源码
+  if (path.normalize(SRC + path.sep).startsWith(path.normalize(out + path.sep))) {
+    throw new Error(`拒绝以源码目录的上级为目标: ${out}`);
+  }
+  let st = null;
+  try { st = fs.lstatSync(out); } catch {}
+  if (st && st.isSymbolicLink()) throw new Error(`目标是符号链接，拒绝: ${out}`);
+  if (st && st.isDirectory()) {
+    const entries = fs.readdirSync(out);
+    // 非空目录必须带有本脚本的生成标识，否则可能是用户的数据目录
+    if (entries.length && !entries.includes(BUILD_MARK)) {
+      throw new Error(`目标目录非空且没有生成标识（${BUILD_MARK}），拒绝清空: ${out}`);
+    }
+  }
+}
 
+// 先确认构建原料齐全，再碰任何目录（缺 Electron 时不再先清理）
+if (!fs.existsSync(ELECTRON_DIST)) {
+  console.error(`[中止] 未找到 Electron 运行时: ${ELECTRON_DIST}\n       请先在 ${SRC} 执行 npm install`);
+  process.exit(1);
+}
+assertSafeOut(OUT);
+
+// 构建到全新暂存目录，成功后原子换入；失败保留上次成品
+const STAGING = OUT + ".staging-" + Date.now();
+log(`==> 构建到暂存目录 ${path.basename(STAGING)}`);
+const OUT_OLD = OUT + ".old-" + Date.now();
+let swapped = false;
+try {
+  buildInto(STAGING);
+  // 换入：旧成品先挪开而不是删除，换入成功后才清理
+  assertSafeOut(OUT); // 复核：构建期间外部可能动了目标
+  if (fs.existsSync(OUT)) fs.renameSync(OUT, OUT_OLD);
+  fs.renameSync(STAGING, OUT);
+  swapped = true;
+  rmrf(OUT_OLD);
+} catch (e) {
+  rmrf(STAGING);
+  // 极端情况（换入中途失败）：把旧成品挪回来
+  if (!swapped && fs.existsSync(OUT_OLD) && !fs.existsSync(OUT)) {
+    try { fs.renameSync(OUT_OLD, OUT); } catch {}
+  }
+  console.error("[失败] 构建中断，上次成品未受影响：", e && e.message || e);
+  process.exit(1);
+}
+
+function buildInto(OUT) {
 log("==> 复制 Electron 运行时");
 copyDir(ELECTRON_DIST, OUT);
 
@@ -123,10 +172,16 @@ fs.writeFileSync(path.join(OUT, "启动手机盒子.bat"),
 
 fs.writeFileSync(path.join(OUT, "卸载文件关联.bat"),
   "@echo off\r\n" +
+  "reg delete \"HKCU\\Software\\Classes\\.apk\\OpenWithProgids\" /v PhoneBox.Apk /f >nul 2>&1\r\n" +
   "reg delete \"HKCU\\Software\\Classes\\.apk\" /v PhoneBox.Apk /f >nul 2>&1\r\n" +
   "reg delete \"HKCU\\Software\\Classes\\PhoneBox.Apk\" /f >nul 2>&1\r\n" +
   "echo 已移除 .apk 的「打开方式」关联\r\n" +
   "pause\r\n");
+
+// 生成标识：声明此目录由本脚本产出（assertSafeOut 依据它允许重建覆盖）
+fs.writeFileSync(path.join(OUT, BUILD_MARK), JSON.stringify({
+  product: APP_NAME, version: VERSION, builtAt: new Date().toISOString(),
+}, null, 2));
 
 const size = (p) => {
   let total = 0;
@@ -143,3 +198,4 @@ const size = (p) => {
 
 log(`\n[完成] ${OUT}  (${size(OUT)})`);
 log(`  启动: ${path.join(OUT, EXE_NAME)}`);
+}

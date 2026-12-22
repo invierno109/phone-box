@@ -22,8 +22,9 @@ function check(name, cond, extra) {
   check("解析出包名", typeof info.package === "string" && info.package.length > 0 &&
     (EXPECTED_PKG ? info.package === EXPECTED_PKG : true), info.package);
   check("解析出版本号", !!info.versionCode && !!info.versionName, `code=${info.versionCode} name=${info.versionName}`);
-  check("识别 Web 资源目录", typeof info.webRoot === "string" && info.webRoot.length > 0, info.webRoot);
-  check("入口 index.html 存在", info.entryHtml === info.webRoot.replace(/\/$/, "") + "/index.html", info.entryHtml);
+  check("识别 Web 资源目录", typeof info.webRoot === "string" && info.webRoot.length > 0 && !info.webRoot.endsWith("/"), info.webRoot);
+  check("入口为相对路径 index.html", info.entryHtml === "index.html", info.entryHtml);
+  check("应用名可读", info.label === null || typeof info.label === "string", String(info.label));
   check("条目数 > 50", info.entries > 50, String(info.entries));
   check("权限清单可读（数组）", Array.isArray(info.permissions), JSON.stringify(info.permissions));
 

@@ -25,7 +25,8 @@
   "license": "MIT",
   "scripts": {
     "start": "electron .",
-    "test": "node test/apk.test.js",
+    "test": "node test/run-all.js",
+    "test:apk": "node test/apk.test.js",
     "test:e2e": "node test/e2e.js",
     "shot": "node test/shot.js",
     "pack": "electron-builder --win portable --dir",
@@ -46,7 +47,14 @@
     },
     "files": [
       "src/**/*",
+      "assets/**/*",
       "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "tools/install-ios-runtime.ps1",
+        "to": "install-ios-runtime.ps1"
+      }
     ],
     "win": {
       "target": [

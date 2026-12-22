@@ -4,7 +4,9 @@ const fs = require("fs");
 const path = require("path");
 const yauzl = require("yauzl");
 
-/** 打开 apk（本质是 zip），返回条目列表与读取函数 */
+/** 打开 apk（本质是 zip），返回条目列表与读取函数。
+ *  同一 yauzl 实例不支持并发开流，这里用 promise 链串行化所有读取；
+ *  大文件（≥2MB）提供 readStream 走管道，避免整块驻留内存（审查 P2-31）。 */
 function openApk(apkPath) {
   return new Promise((resolve, reject) => {
     yauzl.open(apkPath, { lazyEntries: true, autoClose: false }, (err, zip) => {
@@ -17,10 +19,22 @@ function openApk(apkPath) {
       });
       zip.on("end", () => {
         zip._entries = entries;
+        let chain = Promise.resolve();
+        const serialized = (fn) => {
+          const p = chain.then(fn, fn); // 前一个失败不阻断后续
+          chain = p.then(() => {}, () => {});
+          return p;
+        };
         resolve({
           entries,
           names: entries.map((e) => e.fileName),
-          read: (name) => readEntry(zip, name),
+          sizeOf: (name) => {
+            const e = entries.find(x => x.fileName === name);
+            return e ? e.uncompressedSize : -1;
+          },
+          read: (name) => serialized(() => readEntry(zip, name)),
+          // 流式读取：另开一个只读实例，避免与共享句柄的串行锁互相牵制
+          readStream: (name) => streamEntry(apkPath, name),
           close: () => zip.close(),
         });
       });
@@ -29,17 +43,58 @@ function openApk(apkPath) {
   });
 }
 
-function readEntry(zip, name) {
+function openStream(zip, name) {
   return new Promise((resolve, reject) => {
     const entry = (zip._entries || []).find(e => e.fileName === name);
     if (!entry) return reject(new Error("条目不存在: " + name));
     zip.openReadStream(entry, (err, stream) => {
       if (err) return reject(err);
+      resolve(stream);
+    });
+  });
+}
+
+// 为单个条目另开一个 yauzl 实例做流式读取：调用方消费流后自动关闭句柄。
+// 用于 HTTP 服务转发大资源（审查 P2-31：整块 Buffer 进内存 + 串行锁拖慢并发请求）。
+function streamEntry(apkPath, name) {
+  return new Promise((resolve, reject) => {
+    yauzl.open(apkPath, { lazyEntries: true }, (err, zip) => {
+      if (err) return reject(err);
+      let found = false;
+      const fail = (e) => { try { zip.close(); } catch {} reject(e); };
+      zip.on("error", fail);
+      zip.on("end", () => { if (!found) fail(new Error("条目不存在: " + name)); });
+      zip.on("entry", (entry) => {
+        if (found) return;
+        if (entry.fileName === name) {
+          found = true;
+          zip.openReadStream(entry, (e2, stream) => {
+            if (e2) return fail(e2);
+            let settled = false;
+            const done = () => { if (!settled) { settled = true; try { zip.close(); } catch {} } };
+            stream.on("end", done);
+            stream.on("close", done);
+            stream.on("error", () => { done(); });
+            resolve(stream);
+          });
+        } else {
+          zip.readEntry();
+        }
+      });
+      zip.readEntry();
+    });
+  });
+}
+
+// readEntry 保留原实现，供内部小文件读取复用
+function readEntry(zip, name) {
+  return new Promise((resolve, reject) => {
+    openStream(zip, name).then((stream) => {
       const chunks = [];
       stream.on("data", (c) => chunks.push(c));
       stream.on("end", () => resolve(Buffer.concat(chunks)));
       stream.on("error", reject);
-    });
+    }, reject);
   });
 }
 
@@ -90,15 +145,16 @@ function parseStringPool(buf, base, size) {
     const p = dataStart + o;
     try {
       if (isUtf8) {
-        // UTF-8: 2 个长度字段（字符数、字节数）再是数据
-        let p1 = p + 1;
-        if (buf[p1] & 0x80) p1 += 2; else p1 += 1;
-        let byteLen = buf[p1];
+        // UTF-8: 两个变长长度字段（字符数、字节数），各自 1 或 2 字节（高位置 1 表双字节）
+        // 审查 P2-21：此前只看了第二个字节的最高位，字符数为双字节时会错位
+        let q = p;
+        if (buf[q] & 0x80) q += 2; else q += 1; // nChars（跳过）
+        let byteLen = buf[q];
         if (byteLen & 0x80) {
-          byteLen = ((byteLen & 0x7f) << 8) | buf[p1 + 1];
-          p1 += 2;
-        } else p1 += 1;
-        strings.push(buf.slice(p1, p1 + byteLen).toString("utf8"));
+          byteLen = ((byteLen & 0x7f) << 8) | buf[q + 1];
+          q += 2;
+        } else q += 1;
+        strings.push(buf.slice(q, q + byteLen).toString("utf8"));
       } else {
         // UTF-16: uint16 长度（UTF-16 代码单元数），随后数据，再跟 0x0000
         let len = buf.readUInt16LE(p);
@@ -179,6 +235,10 @@ async function inspectApk(apkPath) {
       info.versionName = parsed.versionName;
       info.permissions = parsed.permissions;
       info.activities = parsed.activities;
+      // 应用名回填（审查 P2-21：此前 parseAxml 解析出 label 但从未传回）。
+      // label 可能是资源引用（如 "@layout/..." 或 "@0x7f..."），无意义时退回包名末段
+      const lbl = parsed.label;
+      info.label = (typeof lbl === "string" && lbl && !lbl.startsWith("@")) ? lbl : null;
     }
     // 图标：优先完整图标（ic_launcher），其次 round，再次前景图（前景图多为深色透明，不宜单独用）
     const iconPicks = names.filter(n => /^res\/mipmap.*\/(ic_launcher|ic_launcher_round|icon)\.(png|webp|jpg)$/i.test(n));
@@ -189,17 +249,18 @@ async function inspectApk(apkPath) {
     info.iconEntry = full || round || iconPicks[0] || fg[0] || null;
     info.adaptiveIcon = !!adaptive;
 
-    // Web 资源：Capacitor 用 assets/public，Cordova 用 assets/www
+    // Web 资源：Capacitor 用 assets/public，Cordova 用 assets/www。
+    // 约定（审查 P1-13）：webRoot = 目录（无尾斜杠），entryHtml = 相对 webRoot 的入口文件名
     if (names.some(n => n.startsWith("assets/public/"))) {
-      info.webRoot = "assets/public/";
+      info.webRoot = "assets/public";
       info.hasWebAssets = true;
     } else if (names.some(n => n.startsWith("assets/www/"))) {
-      info.webRoot = "assets/www/";
+      info.webRoot = "assets/www";
       info.hasWebAssets = true;
     }
     if (info.hasWebAssets) {
-      const html = names.find(n => n === info.webRoot + "index.html");
-      info.entryHtml = html || null;
+      const html = names.find(n => n === info.webRoot + "/index.html");
+      info.entryHtml = html ? "index.html" : null;
     }
   } finally {
     zip.close();

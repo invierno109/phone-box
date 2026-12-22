@@ -169,7 +169,7 @@ phone-box/
 
 ```bash
 npm test           # APK 解析器单元测试
-npm run test:e2e   # 端到端（需先启动模拟器，带 --remote-debugging-port=9333）
+npm run test:e2e   # 端到端（需先启动应用并开启调试端口：set PHONEBOX_DEBUG_PORT=9333）
 ```
 
 ### 技术选型说明

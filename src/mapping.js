@@ -49,11 +49,12 @@ function drawRect(boxW, boxH, frameW, frameH, cfg) {
   if (!(boxW > 0 && boxH > 0 && frameW > 0 && frameH > 0)) return null;
   const ar = frameW / frameH, br = boxW / boxH;
   let w, h;
-  if (c.fit === "fill" || c.fit === "none") {
+  if (c.fit === "fill") {
     w = boxW; h = boxH;
   } else if (c.fit === "cover") {
     if (ar > br) { h = boxH; w = h * ar; } else { w = boxW; h = w / ar; }
-  } else { // contain
+  } else { // contain | none —— 界面层把 none 渲染为 contain（applyMapFit），
+           // 映射必须与显示一致，否则 none 下点击换算错位（审查 P2-25）
     if (ar > br) { w = boxW; h = w / ar; } else { h = boxH; w = h * ar; }
   }
   return { x: (boxW - w) / 2, y: (boxH - h) / 2, w, h };
@@ -88,7 +89,9 @@ function toDevice(px, py, boxW, boxH, frameW, frameH, cfg) {
     case 180: u = 1 - u; v = 1 - v; break;
     case 270: { const t = u; u = 1 - v; v = t; break; }
   }
-  return { x: Math.round(u * frameW), y: Math.round(v * frameH) };
+  // 结果钳制到有效像素范围：u==1 时 Math.round(u*frameW) 会得到 frameW，越界 1px（审查 P2-25）
+  const clamp = (v, max) => Math.max(0, Math.min(max - 1, Math.round(v)));
+  return { x: clamp(u * frameW, frameW), y: clamp(v * frameH, frameH) };
 }
 
 /** 设备像素坐标 → 屏幕坐标（画调试准星/映射框用） */

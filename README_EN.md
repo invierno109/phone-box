@@ -159,7 +159,7 @@ phone-box/
 
 ```bash
 npm test           # APK parser unit tests
-npm run test:e2e   # end-to-end (start the app with --remote-debugging-port=9333 first)
+npm run test:e2e   # end-to-end (start the app with the debug port enabled first: set PHONEBOX_DEBUG_PORT=9333)
 ```
 
 ## Roadmap

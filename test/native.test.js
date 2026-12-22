@@ -33,24 +33,24 @@ function check(n, c, x) { if (c) { pass++; console.log("PASS " + n); } else { fa
   console.log("  模拟器运行中:", running, native.emulatorSerial() || "-");
 
   if (running) {
-    const serial = native.emulatorSerial();
+    const serial = await native.emulatorSerialAsync();
     check("能取到设备序列号", /^emulator-\d+$/.test(serial || ""), String(serial));
 
     // 4) 截图能力
-    const buf = native.captureScreen();
+    const buf = await native.captureScreen();
     check("能抓到屏幕帧", !!buf && buf.length > 1000, buf ? buf.length + " bytes" : "null");
     check("抓到的是合法 PNG", !!buf && buf[0] === 0x89 && buf[1] === 0x50);
 
     // 5) 包列表
-    const pkgs = native.listPackages();
+    const pkgs = await native.listPackages();
     check("能列出已安装包", Array.isArray(pkgs), String(pkgs.length));
 
     // P4：通知解析与设备预设
-    const notifs = native.readNotifications();
+    const notifs = await native.readNotifications();
     check("能解析通知栏", Array.isArray(notifs), String(notifs.length));
     check("通知带唯一 key", new Set(notifs.map(n => n.key)).size === notifs.length);
     if (notifs.length) check("通知字段完整", notifs.every(n => n.key && n.pkg && n.title));
-    const prof = native.applyDeviceProfile(540, 1200, 320);
+    const prof = await native.applyDeviceProfile(540, 1200, 320);
     check("设备预设可应用", prof.ok === true, JSON.stringify(prof));
 
     // P5：镜像瘦身状态

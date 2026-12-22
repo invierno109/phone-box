@@ -16,19 +16,84 @@ function detectKind(p) {
 
 // ── plist 解析（XML + 二进制 bplist00） ────────────────────
 
+// XML plist 解析采用递归下降（审查 P2-19 等价测试暴露：旧的「按 <key> 平铺切分」
+// 会把嵌套 <dict> 内的键提升到顶层、外层值截断，必须按标签配对读取）。
+const skipWs = (s, i) => { while (i < s.length && /\s/.test(s[i])) i++; return i; };
+
 function parseXmlPlist(text) {
+  const s = String(text || "");
+  const start = s.indexOf("<dict");
+  if (start < 0) return {};
+  return readDictRange(s, start).value;
+}
+
+/** 从 s[i]（'<dict' 起点）读一个字典，返回 { value, end }，end 在 '</dict>' 之后 */
+function readDictRange(s, i) {
+  const open = s.indexOf(">", i);
+  if (open < 0) return { value: {}, end: s.length };
+  const tag = s.slice(i, open + 1);
+  if (/\/\s*>$/.test(tag)) return { value: {}, end: open + 1 }; // 空字典 <dict/>
   const out = {};
-  // 按 <key> 切开，每段内是 key 名 + 紧跟的值；避免正则在嵌套结构里提前截断
-  const parts = String(text || "").split(/<key>/).slice(1);
-  for (const part of parts) {
-    const close = part.indexOf("</key>");
-    if (close < 0) continue;
-    const key = decodeEntities(part.slice(0, close).trim());
-    let raw = part.slice(close + 6).trim();
-    // 截到下一个值结构结束：优先取第一个完整元素
-    out[key] = parsePlistValue(raw);
+  let k = open + 1;
+  while (true) {
+    k = skipWs(s, k);
+    if (s.startsWith("</dict>", k)) { k += 7; break; }
+    if (k >= s.length) break;
+    if (!s.startsWith("<key>", k)) {
+      const nx = s.indexOf("<", k + 1);
+      if (nx < 0) break;
+      k = nx;
+      continue;
+    }
+    const kEnd = s.indexOf("</key>", k);
+    if (kEnd < 0) break;
+    const key = decodeEntities(s.slice(k + 5, kEnd).trim());
+    const r = readValueAt(s, kEnd + 6);
+    out[key] = r.value;
+    if (r.end <= kEnd + 6) break; // 防死循环
+    k = r.end;
   }
-  return out;
+  return { value: out, end: k };
+}
+
+/** 从 s[i] 读一个值元素，返回 { value, end } */
+function readValueAt(s, i) {
+  i = skipWs(s, i);
+  if (!s.startsWith("<", i)) return { value: null, end: i };
+  const open = s.indexOf(">", i);
+  if (open < 0) return { value: null, end: s.length };
+  const tag = /^<([A-Za-z0-9]+)/.exec(s.slice(i));
+  if (!tag) return { value: null, end: open + 1 };
+  const name = tag[1];
+  if (/>$/.test(s.slice(i, open + 1)) && /\/\s*>$/.test(s.slice(i, open + 1))) {
+    // 自闭合：<true/> <false/> <dict/> 等
+    const val = name === "true" ? true : name === "false" ? false : name === "dict" ? {} : null;
+    return { value: val, end: open + 1 };
+  }
+  if (name === "dict") return readDictRange(s, i);
+  if (name === "array") {
+    const arr = [];
+    let k = open + 1;
+    while (true) {
+      k = skipWs(s, k);
+      if (s.startsWith("</array>", k)) { k += 8; break; }
+      if (k >= s.length) break;
+      const r = readValueAt(s, k);
+      if (r.end <= k) break; // 防死循环
+      arr.push(r.value);
+      k = r.end;
+    }
+    return { value: arr, end: k };
+  }
+  if (name === "data") {
+    const c = s.indexOf("</data>", open + 1);
+    return { value: { __data: true }, end: c < 0 ? s.length : c + 7 };
+  }
+  const c = s.indexOf("</" + name + ">", open + 1);
+  if (c < 0) return { value: null, end: s.length };
+  const raw = decodeEntities(s.slice(open + 1, c).trim());
+  const value = (name === "integer" || name === "real") ? Number(raw) : raw;
+  return { value, end: c + name.length + 3 };
 }
 
 function decodeEntities(s) {
@@ -36,63 +101,43 @@ function decodeEntities(s) {
     .replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&apos;/g, "'");
 }
 
-function parsePlistValue(raw) {
-  if (!raw) return null;
-  // 复合类型优先（否则数组内的第一个 <string> 会被当成顶层值）
-  let m = /<array>([\s\S]*?)<\/array>/.exec(raw);
-  if (m) {
-    const vals = [...m[1].matchAll(/<(string|integer)>([\s\S]*?)<\/\1>/g)]
-      .map(x => x[1] === "integer" ? Number(x[2].trim()) : decodeEntities(x[2].trim()));
-    if (vals.length) return vals;
-    if (/<true\s*\/>/.test(m[1])) return true;
-  }
-  m = /<dict>([\s\S]*?)<\/dict>/.exec(raw);
-  if (m) return parseXmlPlist("<dict>" + m[1] + "</dict>");
-  m = /<(string|integer|real|true|false|date)\>([\s\S]*?)<\/\1>/.exec(raw);
-  if (m) {
-    const t = m[1], v = decodeEntities(m[2].trim());
-    if (t === "integer" || t === "real") return Number(v);
-    if (t === "true") return true;
-    if (t === "false") return false;
-    return v;
-  }
-  if (/<true\s*\/>/.test(raw)) return true;
-  if (/<false\s*\/>/.test(raw)) return false;
-  return null;
-}
-
-/** 精简二进制 plist（bplist00）解析：支持字符串/整数/布尔/数组/字典 */
+/** 精简二进制 plist（bplist00）解析：支持字符串/整数/布尔/数组/字典
+ *  关键（审查 P2-19）：offsetSize/refSize/numObjects/top/offsetTableOffset
+ *  在文件**尾部 32 字节 trailer** 中，不是文件头部固定偏移。 */
 function parseBinaryPlist(buf) {
   if (!buf || buf.length < 40 || buf.toString("ascii", 0, 8) !== "bplist00") return null;
-  // bplist00 头：magic(8) + 保留(6) + offsetSize(1) + refSize(1)
-  //             + numObjects(8) + top(8) + offsetTableOffset(8) = 40 字节
-  const offSize = buf[14] || 1, refSize = buf[15] || 1;
-  const numObjects = Number(buf.readBigUInt64BE(16));
-  const top = Number(buf.readBigUInt64BE(24)), tableOff = Number(buf.readBigUInt64BE(32));
-  const offsetOf = (i) => {
+  const tr = buf.length - 32; // trailer: 6 保留 + offSize + refSize + num(8) + top(8) + tableOff(8)
+  const offSize = buf[tr + 6] || 1, refSize = buf[tr + 7] || 1;
+  const numObjects = Number(buf.readBigUInt64BE(tr + 8));
+  const top = Number(buf.readBigUInt64BE(tr + 16));
+  const tableOff = Number(buf.readBigUInt64BE(tr + 24));
+  if (!(numObjects > 0) || tableOff <= 8 || tableOff + numObjects * offSize > buf.length) return null;
+  const readBE = (pos, size) => {
     let v = 0;
-    for (let k = 0; k < offSize; k++) v = v * 256 + buf[tableOff + i * offSize + k];
+    for (let k = 0; k < size; k++) v = v * 256 + buf[pos + k];
     return v;
   };
-  const refAt = (pos) => {
-    let v = 0;
-    for (let k = 0; k < refSize; k++) v = v * 256 + buf[pos + k];
-    return v;
+  const offsetOf = (i) => readBE(tableOff + i * offSize, offSize);
+  // info == 0xf 时，真实长度跟在下一个「整数对象」里（标记 0x1X，数据宽 1<<X 字节）
+  const readExtLen = (pos) => {
+    if (pos >= buf.length || (buf[pos] >> 4) !== 1) return null;
+    const sz = 1 << (buf[pos] & 0x0f);
+    return { len: readBE(pos + 1, sz), next: pos + 1 + sz };
   };
-  const parseObj = (i) => {
+  const parseObj = (i, depth) => {
+    if (i < 0 || i >= numObjects || depth > 64) return null;
     const p = offsetOf(i), marker = buf[p];
     const type = marker >> 4, info = marker & 0x0f;
-    if (type === 0) { // 简单
-      if (info === 0) return false;
-      if (info === 1) return true;
-      if (info === 8) return null;
-      return info;
+    if (type === 0) { // 简单值（bplist 规范：0x08=false, 0x09=true, 0x0F=null, 0x00=填充）
+      if (info === 8) return false;
+      if (info === 9) return true;
+      if (info === 15) return null;
+      return null; // 0x00 padding 或其它：无法作为独立对象
     }
     if (type === 1) { // 整数
       const len = 1 << info;
-      let v = 0;
-      for (let k = 0; k < len; k++) v = v * 256 + buf[p + 1 + k];
-      return v;
+      if (len <= 8) return readBE(p + 1, len);
+      return null;
     }
     if (type === 2) { // real
       const len = 1 << info;
@@ -100,19 +145,23 @@ function parseBinaryPlist(buf) {
       if (len === 8) return buf.readDoubleBE(p + 1);
       return 0;
     }
-    if (type === 3 && info === 3) return new Date(Date.UTC(2001, 0, 1) + buf.readDoubleBE(p + 1) * 1000).toISOString();
-    if (type === 4) { // data —— 元数据解析用不到内容，返回占位对象
-      const len = info < 15 ? info : (buf.readUInt32BE(p + 1) & 0x0fffffff);
+    if (type === 3) { // date：info=3 → 8 字节 double（2001 纪元）
+      if (info === 3) return new Date(Date.UTC(2001, 0, 1) + buf.readDoubleBE(p + 1) * 1000).toISOString();
+      return null;
+    }
+    if (type === 4) { // data（元数据解析用不到内容，返回占位）
+      let len = info, start = p + 1;
+      if (info === 15) { const L = readExtLen(start); if (!L) return null; len = L.len; }
       return { __data: true, length: len };
     }
     if (type === 5) { // ASCII string
-      const len = info < 15 ? info : buf.readUInt32BE(p + 2);
-      const start = p + 1 + (info < 15 ? 0 : 4);
+      let len = info, start = p + 1;
+      if (info === 15) { const L = readExtLen(start); if (!L) return null; len = L.len; start = L.next; }
       return buf.toString("ascii", start, start + len);
     }
     if (type === 6) { // UTF-16BE string —— Node 只有 utf16le，先交换字节序
       let len = info, start = p + 1;
-      if (info === 15) { const n = buf.readUInt32BE(p + 1); len = n & 0x0fffffff; start = p + 1 + 4 + (n >>> 28) * 8; }
+      if (info === 15) { const L = readExtLen(start); if (!L) return null; len = L.len; start = L.next; }
       const be = Buffer.allocUnsafe(len * 2);
       for (let k = 0; k < len; k++) {
         be[k * 2] = buf[start + k * 2 + 1];
@@ -120,26 +169,29 @@ function parseBinaryPlist(buf) {
       }
       return be.toString("utf16le");
     }
+    if (type === 9) { // uid
+      return { __uid: readBE(p + 1, info + 1) };
+    }
     if (type === 8 || type === 10) { // array / set
       let len = info, start = p + 1;
-      if (info === 15) { const n = buf.readUInt32BE(p + 1); len = n & 0x0fffffff; start = p + 1 + 4 + (n >>> 28) * 8; }
+      if (info === 15) { const L = readExtLen(start); if (!L) return null; len = L.len; start = L.next; }
       const out = [];
-      for (let k = 0; k < len; k++) out.push(parseObj(refAt(start + k * refSize)));
+      for (let k = 0; k < len; k++) out.push(parseObj(readBE(start + k * refSize, refSize), depth + 1));
       return out;
     }
     if (type === 13) { // dict
       let len = info, start = p + 1;
-      if (info === 15) { const n = buf.readUInt32BE(p + 1); len = n & 0x0fffffff; start = p + 1 + 4 + (n >>> 28) * 8; }
+      if (info === 15) { const L = readExtLen(start); if (!L) return null; len = L.len; start = L.next; }
       const keys = [], vals = [];
-      for (let k = 0; k < len; k++) keys.push(refAt(start + k * refSize));
-      for (let k = 0; k < len; k++) vals.push(refAt(start + (len + k) * refSize));
+      for (let k = 0; k < len; k++) keys.push(readBE(start + k * refSize, refSize));
+      for (let k = 0; k < len; k++) vals.push(readBE(start + (len + k) * refSize, refSize));
       const out = {};
-      for (let k = 0; k < len; k++) out[String(parseObj(keys[k]))] = parseObj(vals[k]);
+      for (let k = 0; k < len; k++) out[String(parseObj(keys[k], depth + 1))] = parseObj(vals[k], depth + 1);
       return out;
     }
     return null;
   };
-  return parseObj(top);
+  return parseObj(top, 0);
 }
 
 function parsePlist(buf) {
@@ -313,29 +365,36 @@ async function inspectHap(hapPath, zip) {
     if (/(^|\/)app\.json5?$/i.test(n)) app = obj;
     else mod = obj;
   }
-  const root = app && app.app ? app.app : null;
-  if (root) {
-    info.package = root.bundleName || null;
-    info.versionName = root.versionName || null;
-    info.versionCode = root.versionCode || null;
-    info.label = root.label || null;
-    info.vendor = root.vendor || null;
-    if (root.minAPIVersion) info.apiVersion = root.minAPIVersion;
-    if (Array.isArray(root.deviceTypes)) info.deviceTypes = root.deviceTypes;
+  // app 对象可能出现在 app.json5（官方）或 module.json 内嵌的 app 段（部分打包器）
+  const appObj = (app && app.app) || (mod && mod.app) || null;
+  if (appObj) {
+    info.package = appObj.bundleName || null;
+    info.versionName = appObj.versionName || null;
+    info.versionCode = appObj.versionCode || null;
+    info.label = appObj.label || null;
+    info.vendor = appObj.vendor || null;
+    if (appObj.minAPIVersion) info.apiVersion = appObj.minAPIVersion;
+    if (Array.isArray(appObj.deviceTypes)) info.deviceTypes = appObj.deviceTypes;
   }
   if (mod && mod.module) {
     const m = mod.module;
-    if (!info.package && m.name) info.package = m.name;
+    // 无 bundleName 时才退回模块名，且必须是包名格式（含点），
+    // 否则不把 "entry" 这类模块名当包名展示（审查 P2-20）
+    if (!info.package && m.name && m.name.includes(".")) info.package = m.name;
     if (m.deviceTypes && !info.deviceTypes.length) info.deviceTypes = m.deviceTypes;
     if (!info.label && m.label) info.label = m.label;
+    if (!info.versionName && m.versionName) info.versionName = m.versionName;
   }
-  // 权限：module.json5 的 module.reqPermissions / abilities / extensionAbilities
+  // 权限：官方字段是 requestPermissions，旧文档/部分打包器写 reqPermissions，两者都收
   const collect = (o) => {
     if (!o || typeof o !== "object") return;
-    if (Array.isArray(o.reqPermissions)) o.reqPermissions.forEach(p => {
-      const name = typeof p === "string" ? p : (p.name || "");
-      if (name && !info.permissions.includes(name)) info.permissions.push(name);
-    });
+    for (const arr of [o.reqPermissions, o.requestPermissions]) {
+      if (!Array.isArray(arr)) continue;
+      arr.forEach(p => {
+        const name = typeof p === "string" ? p : (p && (p.name || p.permission)) || "";
+        if (name && !info.permissions.includes(name)) info.permissions.push(name);
+      });
+    }
     if (Array.isArray(o.abilities)) o.abilities.forEach(a => {
       const n = typeof a === "string" ? a : a.name;
       if (n && !info.activities.includes(n)) info.activities.push(n);
